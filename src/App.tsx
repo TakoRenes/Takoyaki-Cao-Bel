@@ -120,6 +120,7 @@ export default function App() {
 
     if (isCreatorMode && vipCacheKey) {
       setIsSpicyAllowed(true);
+      void fetchNotificationSettingsFromFirestore();
       try {
         localStorage.setItem(vipCacheKey, 'true');
       } catch {

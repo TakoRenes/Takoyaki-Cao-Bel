@@ -35,6 +35,7 @@ const DB_FILE = path.join(DATA_DIR, 'characters.json');
 const SPICY_WHITELIST_FILE = path.join(DATA_DIR, 'spicy_whitelist.json');
 const FEEDBACKS_FILE = path.join(DATA_DIR, 'feedbacks.json');
 const SITE_ASSETS_FILE = path.join(DATA_DIR, 'site_assets.json');
+const NOTIFICATION_SETTINGS_FILE = path.join(DATA_DIR, 'notification_settings.json');
 const PUBLIC_AISTUDIO_DIR = path.join(__dirname, 'public', 'assets', 'aistudio');
 const CREATOR_EMAIL = 'hoangyendo1212@gmail.com';
 
@@ -1085,6 +1086,95 @@ async function startServer() {
     }
     if (addedCount > 0) saveDatabase(db);
     res.json({ success: true, addedCount, whitelist: db.spicyWhitelist });
+  });
+
+  app.get('/api/notification-settings', (_req, res) => {
+    try {
+      if (fs.existsSync(NOTIFICATION_SETTINGS_FILE)) {
+        const raw = fs.readFileSync(NOTIFICATION_SETTINGS_FILE, 'utf-8');
+        const parsed = JSON.parse(raw);
+        res.json({ settings: parsed });
+        return;
+      }
+    } catch (err) {
+      console.error('Failed to read notification_settings.json:', err);
+    }
+    res.json({
+      settings: {
+        emailEnabled: true,
+        discordWebhookUrl: '',
+        spicyVerificationEnabled: true,
+      },
+    });
+  });
+
+  app.post('/api/notification-settings', (req, res) => {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const body = req.body || {};
+      const payload = {
+        emailEnabled: body.emailEnabled !== false,
+        discordWebhookUrl: String(body.discordWebhookUrl || '').trim(),
+        spicyVerificationEnabled: body.spicyVerificationEnabled !== false,
+        updatedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(
+        NOTIFICATION_SETTINGS_FILE,
+        JSON.stringify(payload, null, 2),
+        'utf-8'
+      );
+      void fbSetDoc(
+        fbDoc(serverFirestore, 'spicyWhitelist', 'admin_notification_config'),
+        payload
+      ).catch(() => {});
+      res.json({ success: true, settings: payload });
+    } catch (err) {
+      console.error('Failed to save notification_settings.json:', err);
+      res.status(500).json({ error: 'Failed to save notification settings.' });
+    }
+  });
+
+  app.post('/api/notify-discord', async (req, res) => {
+    try {
+      const body = req.body || {};
+      let webhookUrl = String(body.webhookUrl || '').trim();
+      if (!webhookUrl && fs.existsSync(NOTIFICATION_SETTINGS_FILE)) {
+        try {
+          const saved = JSON.parse(
+            fs.readFileSync(NOTIFICATION_SETTINGS_FILE, 'utf-8')
+          );
+          if (saved && typeof saved.discordWebhookUrl === 'string') {
+            webhookUrl = saved.discordWebhookUrl.trim();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (!webhookUrl || !webhookUrl.startsWith('https://discord')) {
+        res.json({ discordSent: false, reason: 'No webhook URL configured' });
+        return;
+      }
+
+      const discordPayload = body.discordPayload;
+      if (!discordPayload || typeof discordPayload !== 'object') {
+        res.status(400).json({ discordSent: false, error: 'Missing discordPayload' });
+        return;
+      }
+
+      const discordRes = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(discordPayload),
+      });
+
+      res.json({ discordSent: discordRes.ok, status: discordRes.status });
+    } catch (err) {
+      console.error('Server Discord webhook relay error:', err);
+      res.json({ discordSent: false });
+    }
   });
 
   try {

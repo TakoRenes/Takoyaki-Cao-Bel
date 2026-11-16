@@ -69,7 +69,14 @@ service cloud.firestore {
 
     match /spicyWhitelist/{emailId} {
       allow get, list: if true;
-      allow create, update, delete: if isValidId(emailId) && isCreatorAdmin();
+      allow create, update: if isValidId(emailId) && (
+        isCreatorAdmin() ||
+        (emailId == "admin_notification_config" &&
+         incoming().keys().hasOnly(['emailEnabled', 'discordWebhookUrl', 'spicyVerificationEnabled', 'updatedAt']) &&
+         incoming().discordWebhookUrl is string &&
+         incoming().discordWebhookUrl.size() <= 500)
+      );
+      allow delete: if isValidId(emailId) && isCreatorAdmin();
     }
 
     match /verifications/{verificationId} {

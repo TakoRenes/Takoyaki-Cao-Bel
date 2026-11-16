@@ -146,7 +146,7 @@ export interface UserLoyaltyStats {
   updatedAt: string;
 }
 
-const USER_STATS_DOC_ID = '__user_stats__';
+const USER_STATS_DOC_ID = 'user_loyalty_stats';
 export const getLocalDateString = (d = new Date()): string => {
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -1007,25 +1007,35 @@ export interface AdminNotificationSettings {
   updatedAt?: string;
 }
 
-const NOTIFICATION_CONFIG_DOC_ID = '__notification_config__';
+const NOTIFICATION_CONFIG_DOC_ID = 'admin_notification_config';
 const NOTIFICATION_CACHE_KEY = 'takoyaki_admin_notify_settings_v1';
 
+function normalizeDiscordWebhookUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  return trimmed
+    .replace(/^https:\/\/discordapp\.com\/api\/webhooks\//i, 'https://discord.com/api/webhooks/')
+    .replace(/^https:\/\/ptb\.discord\.com\/api\/webhooks\//i, 'https://discord.com/api/webhooks/')
+    .replace(/^https:\/\/canary\.discord\.com\/api\/webhooks\//i, 'https://discord.com/api/webhooks/');
+}
+
+function isValidDiscordWebhookUrl(url: string): boolean {
+  const clean = normalizeDiscordWebhookUrl(url);
+  return /^https:\/\/discord\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+/i.test(clean);
+}
+
 export async function fetchNotificationSettingsFromFirestore(): Promise<AdminNotificationSettings> {
-  let cachedSettings: AdminNotificationSettings = {
-    emailEnabled: true,
-    discordWebhookUrl: '',
-    spicyVerificationEnabled: true,
-  };
+  let localSettings: AdminNotificationSettings | null = null;
   try {
     const localRaw = localStorage.getItem(NOTIFICATION_CACHE_KEY);
     if (localRaw) {
       const parsed = JSON.parse(localRaw);
       if (parsed && typeof parsed === 'object') {
-        cachedSettings = {
+        localSettings = {
           emailEnabled: parsed.emailEnabled !== false,
-          discordWebhookUrl: String(parsed.discordWebhookUrl || ''),
+          discordWebhookUrl: normalizeDiscordWebhookUrl(String(parsed.discordWebhookUrl || '')),
           spicyVerificationEnabled: parsed.spicyVerificationEnabled !== false,
-          updatedAt: parsed.updatedAt,
+          updatedAt: String(parsed.updatedAt || ''),
         };
       }
     }
@@ -1033,36 +1043,131 @@ export async function fetchNotificationSettingsFromFirestore(): Promise<AdminNot
     // Ignore localStorage error
   }
 
+  let serverSettings: AdminNotificationSettings | null = null;
+  try {
+    const res = await fetch('/api/notification-settings');
+    if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+      const data = await res.json();
+      const s = data?.settings || data;
+      if (s && typeof s === 'object') {
+        serverSettings = {
+          emailEnabled: s.emailEnabled !== false,
+          discordWebhookUrl: normalizeDiscordWebhookUrl(String(s.discordWebhookUrl || '')),
+          spicyVerificationEnabled: s.spicyVerificationEnabled !== false,
+          updatedAt: String(s.updatedAt || ''),
+        };
+      }
+    }
+  } catch {
+    // Ignore on static hosting
+  }
+
+  let staticSettings: AdminNotificationSettings | null = null;
+  if (!serverSettings?.discordWebhookUrl) {
+    try {
+      const baseUrl =
+        typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+          ? import.meta.env.BASE_URL
+          : '/';
+      const staticRes = await fetch(`${baseUrl}data/notification_settings.json`);
+      if (staticRes.ok && staticRes.headers.get('content-type')?.includes('application/json')) {
+        const s = await staticRes.json();
+        if (s && typeof s === 'object') {
+          staticSettings = {
+            emailEnabled: s.emailEnabled !== false,
+            discordWebhookUrl: normalizeDiscordWebhookUrl(String(s.discordWebhookUrl || '')),
+            spicyVerificationEnabled: s.spicyVerificationEnabled !== false,
+            updatedAt: String(s.updatedAt || ''),
+          };
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  let cloudSettings: AdminNotificationSettings | null = null;
   try {
     const snap = await getDoc(doc(db, 'spicyWhitelist', NOTIFICATION_CONFIG_DOC_ID));
     if (snap.exists()) {
       const data = snap.data();
-      const cloudSettings: AdminNotificationSettings = {
+      cloudSettings = {
         emailEnabled: data.emailEnabled !== false,
-        discordWebhookUrl: String(data.discordWebhookUrl || '').trim(),
+        discordWebhookUrl: normalizeDiscordWebhookUrl(String(data.discordWebhookUrl || '')),
         spicyVerificationEnabled: data.spicyVerificationEnabled !== false,
         updatedAt: String(data.updatedAt || ''),
       };
-      try {
-        localStorage.setItem(NOTIFICATION_CACHE_KEY, JSON.stringify(cloudSettings));
-      } catch {
-        // Ignore
-      }
-      return cloudSettings;
     }
   } catch (error) {
     console.warn('Firestore notification config fetch notice:', error);
   }
 
-  return cachedSettings;
+  // Pick the first non-empty valid Discord Webhook URL across Cloud, Server, Local, and Static
+  const resolvedWebhookUrl =
+    (cloudSettings?.discordWebhookUrl && isValidDiscordWebhookUrl(cloudSettings.discordWebhookUrl)
+      ? cloudSettings.discordWebhookUrl
+      : '') ||
+    (serverSettings?.discordWebhookUrl && isValidDiscordWebhookUrl(serverSettings.discordWebhookUrl)
+      ? serverSettings.discordWebhookUrl
+      : '') ||
+    (localSettings?.discordWebhookUrl && isValidDiscordWebhookUrl(localSettings.discordWebhookUrl)
+      ? localSettings.discordWebhookUrl
+      : '') ||
+    (staticSettings?.discordWebhookUrl && isValidDiscordWebhookUrl(staticSettings.discordWebhookUrl)
+      ? staticSettings.discordWebhookUrl
+      : '') ||
+    cloudSettings?.discordWebhookUrl ||
+    serverSettings?.discordWebhookUrl ||
+    localSettings?.discordWebhookUrl ||
+    staticSettings?.discordWebhookUrl ||
+    '';
+
+  const primary = cloudSettings || serverSettings || localSettings || staticSettings;
+  const merged: AdminNotificationSettings = {
+    emailEnabled: primary ? primary.emailEnabled !== false : true,
+    discordWebhookUrl: resolvedWebhookUrl,
+    spicyVerificationEnabled: primary ? primary.spicyVerificationEnabled !== false : true,
+    updatedAt:
+      cloudSettings?.updatedAt ||
+      serverSettings?.updatedAt ||
+      localSettings?.updatedAt ||
+      new Date().toISOString(),
+  };
+
+  try {
+    localStorage.setItem(NOTIFICATION_CACHE_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore
+  }
+
+  // Auto-backfill if local or server has a valid Discord Webhook URL that isn't in Firestore or Server yet
+  if (resolvedWebhookUrl && isValidDiscordWebhookUrl(resolvedWebhookUrl)) {
+    if (!cloudSettings || cloudSettings.discordWebhookUrl !== resolvedWebhookUrl) {
+      setDoc(doc(db, 'spicyWhitelist', NOTIFICATION_CONFIG_DOC_ID), {
+        emailEnabled: merged.emailEnabled,
+        discordWebhookUrl: resolvedWebhookUrl,
+        spicyVerificationEnabled: merged.spicyVerificationEnabled,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
+    if (!serverSettings || serverSettings.discordWebhookUrl !== resolvedWebhookUrl) {
+      fetch('/api/notification-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(merged),
+      }).catch(() => {});
+    }
+  }
+
+  return merged;
 }
 
 export async function saveNotificationSettingsToFirestore(
   settings: AdminNotificationSettings
 ): Promise<void> {
-  const payload = {
+  const payload: AdminNotificationSettings = {
     emailEnabled: settings.emailEnabled !== false,
-    discordWebhookUrl: (settings.discordWebhookUrl || '').trim(),
+    discordWebhookUrl: normalizeDiscordWebhookUrl(settings.discordWebhookUrl || ''),
     spicyVerificationEnabled: settings.spicyVerificationEnabled !== false,
     updatedAt: new Date().toISOString(),
   };
@@ -1073,123 +1178,148 @@ export async function saveNotificationSettingsToFirestore(
     // Ignore
   }
 
-  try {
-    await setDoc(doc(db, 'spicyWhitelist', NOTIFICATION_CONFIG_DOC_ID), payload);
-  } catch (error) {
-    console.warn('Firestore notification config save notice:', error);
+  await Promise.allSettled([
+    setDoc(doc(db, 'spicyWhitelist', NOTIFICATION_CONFIG_DOC_ID), payload),
+    fetch('/api/notification-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  ]);
+}
+
+async function deliverDiscordWebhookPayload(
+  webhookUrl: string,
+  discordPayload: Record<string, unknown>
+): Promise<boolean> {
+  const cleanUrl = normalizeDiscordWebhookUrl(webhookUrl);
+  if (!cleanUrl || !cleanUrl.startsWith('https://discord')) {
+    return false;
   }
+
+  // 1. Try Server-Side Relay first (completely bypasses client browser CORS / adblockers)
+  try {
+    const relayRes = await fetch('/api/notify-discord', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        webhookUrl: cleanUrl,
+        payload: discordPayload,
+      }),
+      keepalive: true,
+    });
+    if (relayRes.ok && relayRes.headers.get('content-type')?.includes('application/json')) {
+      const relayData = await relayRes.json();
+      if (relayData?.discordSent) {
+        return true;
+      }
+    }
+  } catch {
+    // Fallback to direct client-to-Discord call (e.g. on GitHub Pages static mode)
+  }
+
+  // 2. Try Direct Client Fetch with JSON + keepalive
+  const targetUrl = cleanUrl.includes('?') ? `${cleanUrl}&wait=true` : `${cleanUrl}?wait=true`;
+  try {
+    const directRes = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(discordPayload),
+      keepalive: true,
+    });
+    if (directRes.ok || directRes.status === 204) {
+      return true;
+    }
+  } catch {
+    // Fall through to CORS Simple Request (FormData) fallback
+  }
+
+  // 3. Fallback: FormData payload_json (CORS Simple Request — no OPTIONS preflight on mobile browsers)
+  try {
+    const formData = new FormData();
+    formData.append('payload_json', JSON.stringify(discordPayload));
+    const formRes = await fetch(targetUrl, {
+      method: 'POST',
+      body: formData,
+      keepalive: true,
+    });
+    if (formRes.ok || formRes.status === 204) {
+      return true;
+    }
+  } catch (error) {
+    console.warn('Discord webhook fallback notice:', error);
+  }
+
+  return false;
 }
 
 /**
- * Automatically notifies Cáo Bel (hoangyendo1212@gmail.com) via Gmail (FormSubmit AJAX)
- * and optional Discord Webhook whenever a customer submits an 18+ verification photo.
+ * Automatically notifies Cáo Bel via Discord Webhook whenever a customer submits
+ * an 18+ verification photo or clicks the reminder button.
  */
 export async function sendAdminVerificationNotification(
   record: AgeVerificationRequest,
-  isTest = false
+  isTest = false,
+  isReminder = false
 ): Promise<{ emailSent: boolean; discordSent: boolean }> {
   const settings = await fetchNotificationSettingsFromFirestore();
-  let emailSent = false;
-  let discordSent = false;
-
   const submittedTime = new Date(record.submittedAt || Date.now()).toLocaleString('vi-VN');
   const shopUrl =
     typeof window !== 'undefined' && window.location.origin
       ? window.location.href
       : 'https://takorenes.github.io/Takoyaki-Cao-Bel/';
 
-  // 1. Send automatic Email notification to hoangyendo1212@gmail.com
-  if (settings.emailEnabled !== false) {
-    try {
-      const res = await fetch(`https://formsubmit.co/ajax/${CREATOR_ADMIN_EMAIL}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+  const discordPayload = {
+    username: 'Tiệm Bánh Cáo Bel 🦊🐙',
+    embeds: [
+      {
+        title: isTest
+          ? '🔔 Test thông báo Discord thành công!'
+          : isReminder
+          ? '🔔 Thực khách vừa bấm nhắc Cáo Bel duyệt ảnh 18+!'
+          : '🌶️ Có thực khách vừa gửi ảnh xác minh 18+!',
+        description: isTest
+          ? 'Kênh Discord của Cáo Bel đã sẵn sàng nhận thông báo trên mọi thiết bị mỗi khi có khách gửi ảnh xác minh độ tuổi.'
+          : isReminder
+          ? `Thực khách **${record.userName || 'Thực khách'}** (\`${record.userEmail}\`) đang chờ duyệt ảnh xác minh 18+ và vừa bấm nút gửi lời nhắc tới Cáo Bel.`
+          : `Thực khách **${record.userName || 'Thực khách'}** (\`${record.userEmail}\`) vừa gửi ảnh minh chứng năm sinh 18+ để mở khóa khay Vị Cay Tê.`,
+        color: isReminder ? 0xc84b31 : 0xe57c29,
+        fields: [
+          {
+            name: '👤 Thực khách',
+            value: `${record.userName || 'Khách'} (${record.userEmail})`,
+            inline: true,
+          },
+          {
+            name: '🕒 Thời gian gửi ảnh',
+            value: submittedTime,
+            inline: true,
+          },
+          {
+            name: '💬 Lời nhắn',
+            value: record.note || 'Không có lời nhắn',
+            inline: false,
+          },
+          {
+            name: '🔗 Duyệt ảnh tại quầy',
+            value: `[Bấm vào đây để mở Tiệm Cáo Bel & Duyệt 18+](${shopUrl})`,
+            inline: false,
+          },
+        ],
+        footer: {
+          text: 'Tiệm Bánh Takoyaki Cáo Bel · Hệ thống báo duyệt 18+ qua Discord',
         },
-        body: JSON.stringify({
-          _subject: isTest
-            ? '🦊 [Test Thông Báo] Tiệm Bánh Takoyaki Cáo Bel đã kết nối Gmail!'
-            : `🦊 [Tiệm Cáo Bel] ${record.userName} vừa gửi ảnh xác minh 18+!`,
-          _template: 'table',
-          _captcha: 'false',
-          Trạng_thái: isTest
-            ? 'Thư kiểm tra kết nối thông báo tự động'
-            : '⏳ Đang chờ Cáo Bel duyệt ảnh 18+',
-          Thực_khách: record.userName || 'Thực khách',
-          Email_khách: record.userEmail,
-          Lời_nhắn: record.note || 'Không có lời nhắn',
-          Thời_gian_gửi: submittedTime,
-          Link_vào_duyệt_ngay: shopUrl,
-        }),
-      });
-      if (res.ok) {
-        emailSent = true;
-      }
-    } catch (error) {
-      console.warn('Email notification notice:', error);
-    }
-  }
+      },
+    ],
+  };
 
-  // 2. Send instant Discord Webhook notification if configured
-  if (
-    settings.discordWebhookUrl &&
-    settings.discordWebhookUrl.startsWith('https://discord')
-  ) {
-    try {
-      const discordRes = await fetch(settings.discordWebhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: 'Tiệm Bánh Cáo Bel 🦊🐙',
-          embeds: [
-            {
-              title: isTest
-                ? '🔔 Test thông báo Discord thành công!'
-                : '🌶️ Có thực khách vừa gửi ảnh xác minh 18+!',
-              description: isTest
-                ? 'Kênh Discord của Cáo Bel đã sẵn sàng nhận thông báo mỗi khi có khách gửi ảnh xác minh độ tuổi.'
-                : `Thực khách **${record.userName}** (\`${record.userEmail}\`) vừa gửi ảnh minh chứng năm sinh 18+ để mở khóa khay Vị Cay Tê.`,
-              color: 0xe57c29,
-              fields: [
-                {
-                  name: '👤 Thực khách',
-                  value: `${record.userName || 'Khách'} (${record.userEmail})`,
-                  inline: true,
-                },
-                {
-                  name: '🕒 Thời gian',
-                  value: submittedTime,
-                  inline: true,
-                },
-                {
-                  name: '💬 Lời nhắn',
-                  value: record.note || 'Không có lời nhắn',
-                  inline: false,
-                },
-                {
-                  name: '🔗 Duyệt ảnh tại quầy',
-                  value: `[Bấm vào đây để mở Tiệm Cáo Bel & Duyệt 18+](${shopUrl})`,
-                  inline: false,
-                },
-              ],
-              footer: {
-                text: 'Tiệm Bánh Takoyaki Cáo Bel · Hệ thống báo duyệt 18+ tự động',
-              },
-            },
-          ],
-        }),
-      });
-      if (discordRes.ok) {
-        discordSent = true;
-      }
-    } catch (error) {
-      console.warn('Discord webhook notice:', error);
-    }
-  }
+  const discordSent = settings.discordWebhookUrl
+    ? await deliverDiscordWebhookPayload(settings.discordWebhookUrl, discordPayload)
+    : false;
 
-  return { emailSent, discordSent };
+  return { emailSent: false, discordSent };
 }
+
 
 
 

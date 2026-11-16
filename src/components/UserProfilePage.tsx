@@ -157,13 +157,22 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   const [rejectionInput, setRejectionInput] = useState<string>('');
   const [processingId, setProcessingId] = useState<string | null>(null);
 
-  // Creator Notification Settings (Gmail + Discord Webhook)
+  // Creator Notification Settings (Discord Webhook)
   const [showNotifySettings, setShowNotifySettings] = useState(false);
-  const [emailNotifyEnabled, setEmailNotifyEnabled] = useState(true);
   const [discordWebhookUrl, setDiscordWebhookUrl] = useState('');
   const [spicyVerificationEnabled, setSpicyVerificationEnabled] = useState(true);
   const [isSavingNotify, setIsSavingNotify] = useState(false);
   const [isTestingNotify, setIsTestingNotify] = useState(false);
+  const [isRemindingDiscord, setIsRemindingDiscord] = useState(false);
+  const [remindCooldown, setRemindCooldown] = useState(0);
+
+  useEffect(() => {
+    if (remindCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setRemindCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [remindCooldown]);
 
   const showNotification = (msg: string) => {
     setToastMsg(msg);
@@ -332,7 +341,10 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
       }
 
       // 4. Automatically notify Cáo Bel via Gmail (hoangyendo1212@gmail.com) & Discord Webhook!
-      void sendAdminVerificationNotification(record, false);
+      await Promise.race([
+        sendAdminVerificationNotification(record, false),
+        new Promise((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
       setUserVerification(record);
       setSelectedDocImage('');
@@ -491,8 +503,8 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
       loadVerificationsQueue();
       loadWhitelist();
       fetchNotificationSettingsFromFirestore().then((settings) => {
-        setEmailNotifyEnabled(settings.emailEnabled !== false);
         setDiscordWebhookUrl(settings.discordWebhookUrl || '');
+        setSpicyVerificationEnabled(settings.spicyVerificationEnabled !== false);
       });
     } else {
       setVerifications([]);
@@ -522,21 +534,25 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     setIsSavingNotify(true);
     try {
       await saveNotificationSettingsToFirestore({
-        emailEnabled: emailNotifyEnabled,
+        emailEnabled: false,
         discordWebhookUrl: discordWebhookUrl.trim(),
         spicyVerificationEnabled,
       });
-      showNotification('✓ Đã lưu cài đặt nhận thông báo duyệt ảnh 18+!');
+      showNotification('✓ Đã lưu cài đặt nhận thông báo Discord duyệt ảnh 18+!');
     } finally {
       setIsSavingNotify(false);
     }
   };
 
   const handleTestNotification = async () => {
+    if (!discordWebhookUrl.trim()) {
+      showNotification('Bạn vui lòng dán URL Webhook Discord vào ô bên dưới trước khi gửi thử nha!');
+      return;
+    }
     setIsTestingNotify(true);
     try {
       await saveNotificationSettingsToFirestore({
-        emailEnabled: emailNotifyEnabled,
+        emailEnabled: false,
         discordWebhookUrl: discordWebhookUrl.trim(),
         spicyVerificationEnabled,
       });
@@ -546,20 +562,35 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
         userEmail: currentUser?.email || 'hoangyendo1212@gmail.com',
         userName: 'Thực Khách Thử Nghiệm (Test)',
         documentImage: '',
-        note: 'Đây là tin nhắn kiểm tra thông báo tự động về Gmail & Discord của Cáo Bel 🦊',
+        note: 'Đây là tin nhắn kiểm tra thông báo tự động về Discord của Cáo Bel 🦊',
         status: 'pending',
         submittedAt: new Date().toISOString(),
       };
-      const result = await sendAdminVerificationNotification(dummyRecord, true);
-      if (result.emailSent || result.discordSent) {
-        showNotification(
-          '✓ Đã bắn thông báo thử! Kiểm tra hộp thư Gmail (hoangyendo1212@gmail.com) hoặc Discord nha!'
-        );
+      const result = await sendAdminVerificationNotification(dummyRecord, true, false);
+      if (result.discordSent) {
+        showNotification('✓ Đã bắn thông báo thử thành công! Kiểm tra kênh Discord của bạn nha!');
       } else {
-        showNotification('Đã gửi yêu cầu kiểm tra! Hãy mở hộp thư Gmail hoặc phần Thư rác (Spam) nhé.');
+        showNotification('Không gửi được tới Discord, bạn kiểm tra lại link Webhook Discord nhé!');
       }
     } finally {
       setIsTestingNotify(false);
+    }
+  };
+
+  const handleRemindDiscord = async () => {
+    if (!userVerification || isRemindingDiscord || remindCooldown > 0) return;
+    setIsRemindingDiscord(true);
+    try {
+      const result = await sendAdminVerificationNotification(userVerification, false, true);
+      if (result.discordSent) {
+        setRemindCooldown(60);
+        showNotification('✓ Đã gửi thông báo nhắc Cáo Bel qua Discord! Cáo sẽ vào duyệt sớm nha~');
+      } else {
+        showNotification('Đã gửi tín hiệu nhắc Cáo Bel! Bạn chờ Cáo một xíu nhé~');
+        setRemindCooldown(30);
+      }
+    } finally {
+      setIsRemindingDiscord(false);
     }
   };
 
@@ -1581,8 +1612,8 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                   </div>
                 </div>
 
-                {userVerification.documentImage && (
-                  <div className="flex items-center justify-between gap-4 pt-3 border-t border-[#FFE082] flex-wrap">
+                <div className="flex items-center justify-between gap-4 pt-3 border-t border-[#FFE082] flex-wrap">
+                  {userVerification.documentImage ? (
                     <div className="flex items-center gap-3">
                       <img
                         src={userVerification.documentImage}
@@ -1593,6 +1624,28 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                         Ảnh minh chứng đã gửi ({userVerification.documentName || 'Ảnh 18+'})
                       </span>
                     </div>
+                  ) : (
+                    <span className="text-xs text-[#7A5C4F]">
+                      Yêu cầu xác minh của bạn đang chờ Cáo Bel kiểm tra.
+                    </span>
+                  )}
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleRemindDiscord}
+                      disabled={isRemindingDiscord || remindCooldown > 0}
+                      className="px-3.5 py-2 rounded-xl bg-[#E57C29] hover:bg-[#D46B1A] disabled:opacity-60 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>
+                        {isRemindingDiscord
+                          ? 'Đang báo Discord...'
+                          : remindCooldown > 0
+                          ? `Đã nhắc Cáo (${remindCooldown}s)`
+                          : '🔔 Nhắc Cáo Bel qua Discord'}
+                      </span>
+                    </button>
 
                     <button
                       type="button"
@@ -1602,7 +1655,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                       Đổi ảnh khác
                     </button>
                   </div>
-                )}
+                </div>
               </div>
             ) : (
               /* CASE 3: NOT SUBMITTED YET OR REJECTED OR RESUBMITTING */
@@ -1782,7 +1835,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                   }`}
                 >
                   <Bell className="w-3.5 h-3.5" />
-                  <span>🔔 Cài đặt báo về Gmail / Discord</span>
+                  <span>🔔 Cài đặt báo về Discord</span>
                 </button>
 
                 <button
@@ -1801,42 +1854,19 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
               </div>
             </div>
 
-            {/* Collapsible Admin Notification Settings (Gmail & Discord Webhook) */}
+            {/* Collapsible Admin Notification Settings (Discord Webhook Only) */}
             {showNotifySettings && (
               <div className="p-4 rounded-2xl bg-[#FFF8EE] border-2 border-[#FFE082] space-y-4">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="space-y-1">
                     <h3 className="font-display text-sm sm:text-base font-bold text-[#432314] flex items-center gap-2">
                       <Bell className="w-4 h-4 text-[#E57C29]" />
-                      <span>Nhận thông báo tự động khi có khách gửi ảnh 18+</span>
+                      <span>Nhận thông báo tự động qua Discord khi có khách gửi ảnh 18+</span>
                     </h3>
                     <p className="text-xs text-[#7A5C4F] leading-relaxed">
-                      Vì ảnh giấy tờ 18+ của khách cần bảo mật riêng tư (không đăng công khai lên GitHub Issues), hệ thống sẽ bắn thông báo thẳng về <strong>Gmail (hoangyendo1212@gmail.com)</strong> và <strong>Discord</strong> của Cáo ngay khi khách bấm gửi ảnh!
+                      Hệ thống sẽ bắn thông báo thẳng về kênh <strong>Discord</strong> của Cáo ngay khi thực khách gửi ảnh xác minh hoặc bấm nút nhắc duyệt!
                     </p>
                   </div>
-                </div>
-
-                {/* Option 1: Gmail Auto-Alert */}
-                <div className="p-3.5 rounded-xl bg-white border border-[#E5D3B3] space-y-2">
-                  <label className="flex items-center justify-between gap-3 cursor-pointer">
-                    <div className="flex items-center gap-2.5">
-                      <Mail className="w-4 h-4 text-[#C84B31] shrink-0" />
-                      <div>
-                        <p className="text-xs sm:text-sm font-bold text-[#432314]">
-                          1. Gửi thông báo về Gmail: <span className="font-mono text-[#E57C29]">hoangyendo1212@gmail.com</span>
-                        </p>
-                        <p className="text-[11px] text-[#846C5B]">
-                          Lưu ý: Lần đầu tiên bấm &ldquo;Gửi thử thông báo&rdquo;, bạn mở hộp thư Gmail (hoặc mục Quảng cáo/Spam) tìm thư của <strong>FormSubmit</strong> và bấm nút <strong>Activate Form</strong> 1 lần duy nhất là từ sau thư sẽ tự động nhảy về Gmail như thông báo GitHub!
-                        </p>
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={emailNotifyEnabled}
-                      onChange={(e) => setEmailNotifyEnabled(e.target.checked)}
-                      className="w-4 h-4 accent-[#E57C29] rounded cursor-pointer shrink-0"
-                    />
-                  </label>
                 </div>
 
                 {/* Option: Spicy Verification Toggle */}
@@ -1862,10 +1892,10 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                   </label>
                 </div>
 
-                {/* Option 2: Discord Webhook */}
+                {/* Discord Webhook */}
                 <div className="p-3.5 rounded-xl bg-white border border-[#E5D3B3] space-y-2">
                   <label className="block text-xs sm:text-sm font-bold text-[#432314]">
-                    2. Báo tin thẳng vào Discord của Cáo (Tùy chọn · Siêu nhạy):
+                    Báo tin thẳng vào Discord của Cáo (Webhook URL):
                   </label>
                   <p className="text-[11px] text-[#846C5B] leading-relaxed">
                     Cách lấy link trong 10 giây: Vào server Discord riêng của bạn → Bấm biểu tượng ⚙️ <strong>Chỉnh sửa kênh (Edit Channel)</strong> → <strong>Tích hợp (Integrations)</strong> → <strong>Webhooks</strong> → <strong>Tạo Webhook (New Webhook)</strong> → <strong>Sao chép URL Webhook (Copy Webhook URL)</strong> rồi dán vào ô dưới đây:
@@ -1888,7 +1918,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                   >
                     <Send className="w-3.5 h-3.5 text-[#E57C29]" />
                     <span>
-                      {isTestingNotify ? 'Đang gửi thử...' : '📨 Gửi thử thông báo (Kích hoạt Gmail / Test Discord)'}
+                      {isTestingNotify ? 'Đang gửi thử...' : '📨 Gửi thử thông báo Discord'}
                     </span>
                   </button>
 
