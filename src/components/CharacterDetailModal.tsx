@@ -201,14 +201,30 @@ export const CharacterDetailModal: React.FC<CharacterDetailModalProps> = ({
           <div className="space-y-3 border-t border-[#E5D3B3] pt-6">
             {React.useMemo(() => {
               const sections = [
-                { title: 'What\'s inside? (The Plot)', content: character.plot },
-                { title: 'Opening Scene', content: character.openingScene },
-                { title: 'Small Note', content: character.personality },
-                { title: 'Scenario', content: character.scenario },
-              ].filter(s => s.content);
+                {
+                  title: "Hmmm...What's that smell??",
+                  subtitle: '(Plot)',
+                  content: character.plot,
+                },
+                {
+                  title: "Let's take a first look",
+                  subtitle: '(Opening Scene)',
+                  content: character.openingScene,
+                },
+                {
+                  title: "The place where you're about to eat",
+                  subtitle: '(Scenario of the Plot)',
+                  content: character.scenario,
+                },
+              ].filter((s) => s.content);
 
               return sections.map((section, index) => (
-                <AccordionSection key={index} title={section.title} content={section.content || ''} />
+                <AccordionSection
+                  key={index}
+                  title={section.title}
+                  subtitle={section.subtitle}
+                  content={section.content || ''}
+                />
               ));
             }, [character])}
           </div>
@@ -218,17 +234,32 @@ export const CharacterDetailModal: React.FC<CharacterDetailModalProps> = ({
   );
 };
 
-const AccordionSection: React.FC<{ title: string; content: string }> = ({ title, content }) => {
+const AccordionSection: React.FC<{
+  title: string;
+  subtitle?: string;
+  content: string;
+}> = ({ title, subtitle, content }) => {
   const [isOpen, setIsOpen] = React.useState(false);
   return (
     <div className="border border-[#E5D3B3] rounded-xl overflow-hidden bg-white/50">
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center justify-between p-4 text-left font-display text-lg font-semibold text-[#C84B31] hover:bg-[#F5EBD9] transition-colors cursor-pointer"
+        className="w-full flex items-center justify-between gap-3 p-4 text-left font-display text-lg font-semibold text-[#C84B31] hover:bg-[#F5EBD9] transition-colors cursor-pointer"
       >
-        {title}
-        <ChevronDown className={`w-5 h-5 text-[#8C6239] transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+        <span className="flex flex-wrap items-baseline gap-1.5">
+          <span>{title}</span>
+          {subtitle && (
+            <span className="text-xs sm:text-[13px] font-medium text-[#8C6239]/85">
+              {subtitle}
+            </span>
+          )}
+        </span>
+        <ChevronDown
+          className={`w-5 h-5 shrink-0 text-[#8C6239] transition-transform duration-200 ${
+            isOpen ? 'rotate-180' : ''
+          }`}
+        />
       </button>
       {isOpen && (
         <div className="p-4 pt-0 text-sm sm:text-base text-[#3D251E] leading-relaxed whitespace-pre-line border-t border-[#E5D3B3]">

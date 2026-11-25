@@ -565,11 +565,12 @@ export const TakoyakiKitchen: React.FC<TakoyakiKitchenProps> = ({
               </div>
             </div>
 
-            {/* Right Column: The Filling (Plot, Opening Scene, Personality, Scenario) */}
+            {/* Right Column: The Filling (Plot, Opening Scene, Scenario) */}
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-[#C84B31] mb-1.5">
-                  Plot (What&apos;s inside the takoyaki?)
+                  Hmmm...What&apos;s that smell??{' '}
+                  <span className="text-[11px] font-normal text-[#8C6239]">(Plot)</span>
                 </label>
                 <textarea
                   rows={4}
@@ -582,7 +583,8 @@ export const TakoyakiKitchen: React.FC<TakoyakiKitchenProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-[#3D251E] mb-1.5">
-                  Opening Scene
+                  Let&apos;s take a first look{' '}
+                  <span className="text-[11px] font-normal text-[#8C6239]">(Opening Scene)</span>
                 </label>
                 <textarea
                   rows={3}
@@ -595,23 +597,13 @@ export const TakoyakiKitchen: React.FC<TakoyakiKitchenProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-[#3D251E] mb-1.5">
-                  Small Note
+                  The place where you&apos;re about to eat{' '}
+                  <span className="text-[11px] font-normal text-[#8C6239]">
+                    (Scenario of the Plot)
+                  </span>
                 </label>
                 <textarea
-                  rows={2}
-                  value={personality}
-                  onChange={(e) => setPersonality(e.target.value)}
-                  placeholder="Small note, character traits, mannerisms, or remarks..."
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#FDF8F0] border border-[#D4A373] text-sm text-[#3D251E] focus:outline-none focus:border-[#E8833A]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#3D251E] mb-1.5">
-                  Scenario
-                </label>
-                <textarea
-                  rows={2}
+                  rows={3}
                   value={scenario}
                   onChange={(e) => setScenario(e.target.value)}
                   placeholder="Where and how the roleplay begins..."
