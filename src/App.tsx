@@ -17,6 +17,10 @@ import {
   saveFeedbackToFirestore,
   incrementFeedbackHelpfulInFirestore,
   deleteFeedbackFromFirestore,
+  subscribeToBoardNotes,
+  saveBoardNoteToFirestore,
+  incrementBoardNoteHeartInFirestore,
+  deleteBoardNoteFromFirestore,
   checkSpicyEmailInFirestore,
   fetchUserVerificationFromFirestore,
   fetchVerificationsFromFirestore,
@@ -32,6 +36,8 @@ import {
   CharacterCreateInput,
   FeedbackReview,
   FeedbackCreateInput,
+  BoardNote,
+  BoardNoteCreateInput,
   ActiveTab,
 } from './types';
 import { Navbar } from './components/Navbar';
@@ -41,6 +47,7 @@ import { TakoyakiKitchen } from './components/TakoyakiKitchen';
 import { TakoyakiTraySection } from './components/TakoyakiTraySection';
 import { MyTakoyakiBox } from './components/MyTakoyakiBox';
 import { FeedbackSection } from './components/FeedbackSection';
+import { ChalkboardSection } from './components/ChalkboardSection';
 import { UserProfilePage } from './components/UserProfilePage';
 import { playGreetingSound } from './utils/greetingSound';
 import { Search, X, ChefHat, Flame, LogIn, LogOut, UserCheck, User as UserIcon, Lock, Bell } from 'lucide-react';
@@ -49,6 +56,7 @@ const GUEST_FAVORITES_STORAGE_KEY = 'takoyaki_guest_box_favorites_v1';
 const getAccountBoxCacheKey = (uid: string) => `takoyaki_user_box_${uid}_v1`;
 const CHARACTERS_CACHE_KEY = 'takoyaki_characters_cache_v4';
 const FEEDBACKS_CACHE_KEY = 'takoyaki_feedbacks_cache_v4';
+const BOARD_NOTES_CACHE_KEY = 'takoyaki_board_notes_cache_v1';
 const ACTIVE_TAB_STORAGE_KEY = 'takoyaki_active_tab_v2';
 
 export default function App() {
@@ -83,6 +91,19 @@ export default function App() {
     return [];
   });
   const [isRefreshingFeedbacks, setIsRefreshingFeedbacks] = useState<boolean>(false);
+  const [boardNotes, setBoardNotes] = useState<BoardNote[]>(() => {
+    try {
+      const saved = localStorage.getItem(BOARD_NOTES_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore
+    }
+    return [];
+  });
+  const [isRefreshingBoardNotes, setIsRefreshingBoardNotes] = useState<boolean>(false);
   // Start on the outer welcome page ('welcome')
   const [activeTab, setActiveTab] = useState<ActiveTab>('welcome');
   const [selectedCharacter, setSelectedCharacter] = useState<TakoyakiCharacter | null>(null);
@@ -670,6 +691,140 @@ export default function App() {
     }
   }, [activeTab]);
 
+  // Authoritative global boardNotes loader from Server + Static JSON + Firestore
+  const loadBoardNotes = async (showLoadingIndicator = false) => {
+    if (showLoadingIndicator) setIsRefreshingBoardNotes(true);
+    try {
+      let incomingNotes: BoardNote[] | null = null;
+      try {
+        const res = await fetch('/api/board-notes');
+        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = await res.json();
+          if (Array.isArray(data.notes)) {
+            incomingNotes = data.notes;
+          }
+        }
+      } catch {
+        // Fallback for GitHub Pages static mode
+      }
+
+      if (!incomingNotes) {
+        try {
+          const staticRes = await fetch(`${import.meta.env.BASE_URL}data/board_notes.json`);
+          if (staticRes.ok && staticRes.headers.get('content-type')?.includes('application/json')) {
+            const list = await staticRes.json();
+            if (Array.isArray(list)) {
+              incomingNotes = list;
+            }
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (incomingNotes) {
+        const listToMerge = incomingNotes;
+        setBoardNotes((prev) => {
+          const byId = new Map<string, BoardNote>();
+          for (const item of prev) {
+            if (item && item.id) byId.set(item.id, item);
+          }
+          for (const item of listToMerge) {
+            if (item && item.id) {
+              const existing = byId.get(item.id);
+              byId.set(item.id, {
+                ...existing,
+                ...item,
+                heartCount: Math.max(existing?.heartCount || 0, item.heartCount || 0),
+              });
+            }
+          }
+          const merged = Array.from(byId.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          try {
+            localStorage.setItem(BOARD_NOTES_CACHE_KEY, JSON.stringify(merged));
+          } catch {
+            // Ignore
+          }
+          return merged;
+        });
+      }
+    } catch (err) {
+      console.warn('Board notes load notice:', err);
+    } finally {
+      if (showLoadingIndicator) setIsRefreshingBoardNotes(false);
+    }
+  };
+
+  useEffect(() => {
+    let isCancelled = false;
+    loadBoardNotes(false);
+
+    const unsubscribeNotes = subscribeToBoardNotes(async (cloudNotes) => {
+      if (isCancelled || cloudNotes.length === 0) return;
+      try {
+        const syncRes = await fetch('/api/board-notes/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: cloudNotes }),
+        });
+        if (syncRes.ok && !isCancelled) {
+          const syncData = await syncRes.json();
+          if (Array.isArray(syncData.notes)) {
+            setBoardNotes(syncData.notes);
+            try {
+              localStorage.setItem(BOARD_NOTES_CACHE_KEY, JSON.stringify(syncData.notes));
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+        }
+      } catch {
+        // Fallback to local merge
+      }
+      if (!isCancelled) {
+        setBoardNotes((prev) => {
+          const byId = new Map<string, BoardNote>();
+          for (const item of prev) byId.set(item.id, item);
+          for (const item of cloudNotes) {
+            const existing = byId.get(item.id);
+            byId.set(item.id, {
+              ...existing,
+              ...item,
+              heartCount: Math.max(existing?.heartCount || 0, item.heartCount || 0),
+            });
+          }
+          const merged = Array.from(byId.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          try {
+            localStorage.setItem(BOARD_NOTES_CACHE_KEY, JSON.stringify(merged));
+          } catch {
+            // Ignore
+          }
+          return merged;
+        });
+      }
+    });
+
+    return () => {
+      isCancelled = true;
+      unsubscribeNotes();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'board') {
+      loadBoardNotes(false);
+      const interval = setInterval(() => {
+        loadBoardNotes(false);
+      }, 8000);
+      return () => clearInterval(interval);
+    }
+  }, [activeTab]);
+
   //All published characters
   const publishedCharacters = useMemo(
     () => characters.filter((c) => c.status === 'published'),
@@ -1058,6 +1213,95 @@ export default function App() {
     }
   };
 
+  // Add new anonymous sticky note to the Blackboard (saves to Firestore + Server + LocalStorage)
+  const handleAddBoardNote = async (input: BoardNoteCreateInput) => {
+    const tiltAngles = [-2.4, -1.6, -1.1, 1.2, 1.8, 2.3];
+    const randomTilt = tiltAngles[Math.floor(Math.random() * tiltAngles.length)];
+    const newNote: BoardNote = {
+      id: `note_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+      recipient: (input.recipient || '').trim().slice(0, 120),
+      content: input.content.trim().slice(0, 2000),
+      paperStyle: input.paperStyle || 'kraft',
+      pinStyle: input.pinStyle || 'washi-gold',
+      fontStyle: input.fontStyle || 'sans',
+      rotation: randomTilt,
+      heartCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    // 1. Update local state & cache immediately
+    setBoardNotes((prev) => {
+      const next = [newNote, ...prev.filter((n) => n.id !== newNote.id)];
+      try {
+        localStorage.setItem(BOARD_NOTES_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    // 2. Save to Firestore Cloud (works on both AI Studio and GitHub Pages!)
+    await saveBoardNoteToFirestore(newNote);
+
+    // 3. Save to Server API if available
+    try {
+      await fetch('/api/board-notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newNote),
+      });
+    } catch {
+      // Ignore on static hosting
+    }
+  };
+
+  // Heart an anonymous sticky note on the Blackboard
+  const handleHeartBoardNote = async (id: string) => {
+    setBoardNotes((prev) => {
+      const next = prev.map((item) =>
+        item.id === id ? { ...item, heartCount: (item.heartCount || 0) + 1 } : item
+      );
+      try {
+        localStorage.setItem(BOARD_NOTES_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    void incrementBoardNoteHeartInFirestore(id);
+    try {
+      await fetch(`/api/board-notes/${id}/heart`, {
+        method: 'POST',
+      });
+    } catch {
+      // Ignore on static hosting
+    }
+  };
+
+  // Delete a sticky note from the Blackboard (Creator only)
+  const handleDeleteBoardNote = async (id: string) => {
+    if (!isCreatorMode) return;
+    setBoardNotes((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem(BOARD_NOTES_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    await deleteBoardNoteFromFirestore(id);
+    try {
+      await fetch(`/api/board-notes/${id}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // Ignore on static hosting
+    }
+  };
+
   const handleGoogleLogin = async () => {
     if (isSigningIn) return;
     setAuthError(null);
@@ -1334,6 +1578,18 @@ export default function App() {
             onDeleteFeedback={handleDeleteFeedback}
             onRefreshFeedbacks={() => loadFeedbacks(true)}
             isRefreshing={isRefreshingFeedbacks}
+          />
+        )}
+
+        {activeTab === 'board' && (
+          <ChalkboardSection
+            notes={boardNotes}
+            isCreatorMode={isCreatorMode}
+            onAddNote={handleAddBoardNote}
+            onHeartNote={handleHeartBoardNote}
+            onDeleteNote={handleDeleteBoardNote}
+            onRefreshNotes={() => loadBoardNotes(true)}
+            isRefreshing={isRefreshingBoardNotes}
           />
         )}
 

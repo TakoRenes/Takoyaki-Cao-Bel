@@ -104,6 +104,52 @@ export interface AgeVerificationRequest {
   reviewedBy?: string;
 }
 
+export type BoardNotePaperStyle =
+  | 'kraft'
+  | 'bonito'
+  | 'cream'
+  | 'yuzu'
+  | 'sakura'
+  | 'matcha'
+  | 'squid'
+  | 'katsuobushi'
+  | 'nori';
+
+export type BoardNotePinStyle =
+  | 'washi-gold'
+  | 'washi-dots'
+  | 'red-pin'
+  | 'wooden-clip'
+  | 'fox-stamp';
+
+export type BoardNoteFontStyle =
+  | 'sans'
+  | 'casual'
+  | 'handwriting'
+  | 'rounded'
+  | 'serif'
+  | 'mono';
+
+export interface BoardNote {
+  id: string;
+  recipient?: string;
+  content: string;
+  paperStyle: BoardNotePaperStyle;
+  pinStyle: BoardNotePinStyle;
+  fontStyle?: BoardNoteFontStyle;
+  rotation: number; // -3 to +3 degrees
+  heartCount: number;
+  createdAt: string;
+}
+
+export interface BoardNoteCreateInput {
+  recipient?: string;
+  content: string;
+  paperStyle: BoardNotePaperStyle;
+  pinStyle: BoardNotePinStyle;
+  fontStyle?: BoardNoteFontStyle;
+}
+
 export type ActiveTab =
   | 'welcome'
   | 'discover'
@@ -111,6 +157,7 @@ export type ActiveTab =
   | 'ranking'
   | 'my-box'
   | 'feedback'
+  | 'board'
   | 'kitchen'
   | 'profile';
 
@@ -119,5 +166,6 @@ export interface SpicyWhitelistItem {
   addedAt: string;
   note?: string;
 }
+
 
 

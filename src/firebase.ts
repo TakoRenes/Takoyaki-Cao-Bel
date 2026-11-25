@@ -30,6 +30,10 @@ import {
   FeedbackReview,
   SpicyWhitelistItem,
   AgeVerificationRequest,
+  BoardNote,
+  BoardNotePaperStyle,
+  BoardNotePinStyle,
+  BoardNoteFontStyle,
 } from './types';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -1318,6 +1322,126 @@ export async function sendAdminVerificationNotification(
     : false;
 
   return { emailSent: false, discordSent };
+}
+
+// =========================================================================
+// ANONYMOUS CHALKBOARD STICKY NOTES (FIRESTORE + SERVER + LOCALSTORAGE)
+// =========================================================================
+
+const VALID_PAPER_STYLES = new Set<BoardNotePaperStyle>([
+  'kraft',
+  'bonito',
+  'cream',
+  'yuzu',
+  'sakura',
+  'matcha',
+  'squid',
+  'katsuobushi',
+  'nori',
+]);
+
+const VALID_PIN_STYLES = new Set<BoardNotePinStyle>([
+  'washi-gold',
+  'washi-dots',
+  'red-pin',
+  'wooden-clip',
+  'fox-stamp',
+]);
+
+const VALID_FONT_STYLES = new Set<BoardNoteFontStyle>([
+  'sans',
+  'casual',
+  'handwriting',
+  'rounded',
+  'serif',
+  'mono',
+]);
+
+export function subscribeToBoardNotes(
+  onUpdate: (notes: BoardNote[]) => void
+): () => void {
+  const notesCollection = collection(db, 'boardNotes');
+  const unsubscribe = onSnapshot(
+    notesCollection,
+    (snapshot) => {
+      const items: BoardNote[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data && typeof data.content === 'string' && data.content.trim()) {
+          const paperStyle = VALID_PAPER_STYLES.has(data.paperStyle)
+            ? (data.paperStyle as BoardNotePaperStyle)
+            : 'kraft';
+          const pinStyle = VALID_PIN_STYLES.has(data.pinStyle)
+            ? (data.pinStyle as BoardNotePinStyle)
+            : 'fox-stamp';
+          const fontStyle = VALID_FONT_STYLES.has(data.fontStyle)
+            ? (data.fontStyle as BoardNoteFontStyle)
+            : 'sans';
+          items.push({
+            id: docSnap.id,
+            recipient: typeof data.recipient === 'string' ? data.recipient : '',
+            content: data.content,
+            paperStyle,
+            pinStyle,
+            fontStyle,
+            rotation: Number(data.rotation) || 0,
+            heartCount: Math.max(0, Number(data.heartCount) || 0),
+            createdAt: data.createdAt || new Date().toISOString(),
+          });
+        }
+      });
+      items.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      onUpdate(items);
+    },
+    (error) => {
+      console.warn('Firestore boardNotes snapshot notice (using server backup):', error?.message || error);
+    }
+  );
+
+  return () => {
+    unsubscribe();
+  };
+}
+
+export async function saveBoardNoteToFirestore(note: BoardNote): Promise<void> {
+  const safeId = note.id.slice(0, 128);
+  try {
+    await setDoc(doc(db, 'boardNotes', safeId), {
+      id: safeId,
+      recipient: (note.recipient || '').trim().slice(0, 120),
+      content: (note.content || '').slice(0, 2000),
+      paperStyle: note.paperStyle || 'kraft',
+      pinStyle: note.pinStyle || 'washi-gold',
+      fontStyle: note.fontStyle || 'sans',
+      rotation: Number(note.rotation) || 0,
+      heartCount: Math.max(0, Number(note.heartCount) || 0),
+      createdAt: note.createdAt || new Date().toISOString(),
+    });
+  } catch (error) {
+    console.warn('Firestore boardNote save notice:', error);
+  }
+}
+
+export async function incrementBoardNoteHeartInFirestore(noteId: string): Promise<void> {
+  const safeId = noteId.slice(0, 128);
+  try {
+    await updateDoc(doc(db, 'boardNotes', safeId), {
+      heartCount: increment(1),
+    });
+  } catch (error) {
+    console.warn('Failed to increment boardNote heartCount in Firestore:', error);
+  }
+}
+
+export async function deleteBoardNoteFromFirestore(noteId: string): Promise<void> {
+  const safeId = noteId.slice(0, 128);
+  try {
+    await deleteDoc(doc(db, 'boardNotes', safeId));
+  } catch (error) {
+    console.warn('Firestore boardNote delete notice:', error);
+  }
 }
 
 

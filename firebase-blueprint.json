@@ -154,6 +154,48 @@
         }
       },
       "required": ["authorName", "rating", "isAnonymous", "createdAt"]
+    },
+    "BoardNote": {
+      "title": "BoardNote",
+      "description": "An anonymous sticky note or letter pinned by a visitor onto the stall's chalkboard.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "recipient": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "paperStyle": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "pinStyle": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "fontStyle": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "rotation": {
+          "type": "number"
+        },
+        "heartCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 50
+        }
+      },
+      "required": ["content", "paperStyle", "createdAt"]
     }
   },
   "firestore": {
@@ -174,6 +216,12 @@
         "$ref": "#/entities/Feedback"
       },
       "description": "Stores customer reviews and ratings visible to all users server-wide."
+    },
+    "/boardNotes/{noteId}": {
+      "schema": {
+        "$ref": "#/entities/BoardNote"
+      },
+      "description": "Stores anonymous sticky notes pinned onto the stall blackboard."
     }
   }
 }

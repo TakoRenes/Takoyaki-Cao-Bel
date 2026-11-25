@@ -34,6 +34,7 @@ const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'characters.json');
 const SPICY_WHITELIST_FILE = path.join(DATA_DIR, 'spicy_whitelist.json');
 const FEEDBACKS_FILE = path.join(DATA_DIR, 'feedbacks.json');
+const BOARD_NOTES_FILE = path.join(DATA_DIR, 'board_notes.json');
 const SITE_ASSETS_FILE = path.join(DATA_DIR, 'site_assets.json');
 const NOTIFICATION_SETTINGS_FILE = path.join(DATA_DIR, 'notification_settings.json');
 const PUBLIC_AISTUDIO_DIR = path.join(__dirname, 'public', 'assets', 'aistudio');
@@ -88,6 +89,18 @@ interface StoredFeedback {
   comment: string;
   photos: string[];
   helpfulCount: number;
+  createdAt: string;
+}
+
+interface StoredBoardNote {
+  id: string;
+  recipient?: string;
+  content: string;
+  paperStyle: string;
+  pinStyle: string;
+  fontStyle?: string;
+  rotation: number;
+  heartCount: number;
   createdAt: string;
 }
 
@@ -185,6 +198,39 @@ function saveFeedbacksToFile(list: StoredFeedback[]): void {
     fs.writeFileSync(FEEDBACKS_FILE, JSON.stringify(clean, null, 2), 'utf-8');
   } catch (err) {
     console.error('Failed to write feedbacks.json:', err);
+  }
+}
+
+function loadBoardNotesFromFile(): StoredBoardNote[] {
+  try {
+    if (fs.existsSync(BOARD_NOTES_FILE)) {
+      const raw = fs.readFileSync(BOARD_NOTES_FILE, 'utf-8');
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        return list.filter((n) => n && typeof n.id === 'string' && typeof n.content === 'string');
+      }
+    }
+  } catch (err) {
+    console.error('Failed to read board_notes.json:', err);
+  }
+  return [];
+}
+
+function saveBoardNotesToFile(list: StoredBoardNote[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const serialized = JSON.stringify(list, null, 2);
+    fs.writeFileSync(BOARD_NOTES_FILE, serialized, 'utf-8');
+
+    const publicDataDir = path.join(__dirname, 'public', 'data');
+    if (!fs.existsSync(publicDataDir)) {
+      fs.mkdirSync(publicDataDir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(publicDataDir, 'board_notes.json'), serialized, 'utf-8');
+  } catch (err) {
+    console.error('Failed to write board_notes.json:', err);
   }
 }
 
@@ -373,6 +419,50 @@ async function hydrateFromFirestoreOnStartup(): Promise<void> {
       db.spicyWhitelist = Array.from(wlMap.values());
     } catch {}
     if (changed) saveDatabase(db);
+
+    // Also hydrate & bidirectionally sync boardNotes between Firestore and local file
+    try {
+      const localNotes = loadBoardNotesFromFile();
+      const noteMap = new Map<string, StoredBoardNote>();
+      for (const n of localNotes) {
+        if (n && n.id) noteMap.set(n.id, n);
+      }
+      const cloudIds = new Set<string>();
+      const bnSnap = await fbGetDocs(fbCollection(serverFirestore, 'boardNotes'));
+      let notesChanged = false;
+      bnSnap.forEach((d) => {
+        const data = d.data();
+        if (data && typeof data.content === 'string' && data.content.trim()) {
+          cloudIds.add(d.id);
+          const existing = noteMap.get(d.id);
+          noteMap.set(d.id, {
+            id: d.id,
+            recipient: typeof data.recipient === 'string' ? data.recipient : existing?.recipient || '',
+            content: data.content,
+            paperStyle: typeof data.paperStyle === 'string' ? data.paperStyle : existing?.paperStyle || 'kraft',
+            pinStyle: typeof data.pinStyle === 'string' ? data.pinStyle : existing?.pinStyle || 'fox-stamp',
+            fontStyle: typeof data.fontStyle === 'string' ? data.fontStyle : existing?.fontStyle || 'sans',
+            rotation: Number(data.rotation) || existing?.rotation || 0,
+            heartCount: Math.max(existing?.heartCount || 0, Number(data.heartCount) || 0),
+            createdAt: data.createdAt || existing?.createdAt || new Date().toISOString(),
+          });
+          notesChanged = true;
+        }
+      });
+
+      const mergedNotes = Array.from(noteMap.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      if (notesChanged || mergedNotes.length > 0) {
+        saveBoardNotesToFile(mergedNotes);
+      }
+      // Push any local-only notes to Firestore so all servers see them
+      for (const note of mergedNotes) {
+        if (!cloudIds.has(note.id)) {
+          void fbSetDoc(fbDoc(serverFirestore, 'boardNotes', note.id), note).catch(() => {});
+        }
+      }
+    } catch {}
   } catch {}
 }
 
@@ -831,6 +921,124 @@ async function startServer() {
     const { id } = req.params;
     db.feedbacks = (db.feedbacks || []).filter((f) => f.id !== id);
     saveDatabase(db);
+    res.json({ success: true });
+  });
+
+  app.get('/api/board-notes', (_req, res) => {
+    const notes = loadBoardNotesFromFile();
+    res.json({ notes });
+  });
+
+  app.post('/api/board-notes/sync', (req, res) => {
+    const incoming = Array.isArray(req.body?.notes) ? req.body.notes : [];
+    const current = loadBoardNotesFromFile();
+    if (incoming.length === 0) {
+      res.json({ notes: current });
+      return;
+    }
+
+    const map = new Map<string, StoredBoardNote>();
+    for (const item of current) {
+      if (item && item.id) map.set(item.id, item);
+    }
+    let changed = false;
+    for (const rawNote of incoming) {
+      if (!rawNote || typeof rawNote.id !== 'string' || !rawNote.id.trim()) continue;
+      if (typeof rawNote.content !== 'string' || !rawNote.content.trim()) continue;
+      const id = rawNote.id.trim();
+      const existing = map.get(id);
+      const normalized: StoredBoardNote = {
+        id,
+        recipient:
+          typeof rawNote.recipient === 'string'
+            ? rawNote.recipient.trim().slice(0, 120)
+            : existing?.recipient || '',
+        content: rawNote.content.trim().slice(0, 2000),
+        paperStyle: typeof rawNote.paperStyle === 'string' ? rawNote.paperStyle : 'kraft',
+        pinStyle: typeof rawNote.pinStyle === 'string' ? rawNote.pinStyle : 'washi-gold',
+        fontStyle:
+          typeof rawNote.fontStyle === 'string'
+            ? rawNote.fontStyle
+            : existing?.fontStyle || 'sans',
+        rotation: Number(rawNote.rotation) || 0,
+        heartCount: Math.max(existing?.heartCount || 0, Number(rawNote.heartCount) || 0),
+        createdAt:
+          typeof rawNote.createdAt === 'string' && rawNote.createdAt
+            ? rawNote.createdAt
+            : existing?.createdAt || new Date().toISOString(),
+      };
+      map.set(id, normalized);
+      changed = true;
+    }
+
+    const merged = Array.from(map.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    if (changed) {
+      saveBoardNotesToFile(merged);
+      for (const note of merged) {
+        void fbSetDoc(fbDoc(serverFirestore, 'boardNotes', note.id), note).catch(() => {});
+      }
+    }
+    res.json({ notes: merged });
+  });
+
+  app.post('/api/board-notes', (req, res) => {
+    const body = req.body || {};
+    const content = typeof body.content === 'string' ? body.content.trim().slice(0, 2000) : '';
+    if (!content) {
+      res.status(400).json({ error: 'Nội dung giấy nhớ không được để trống.' });
+      return;
+    }
+
+    const newNote: StoredBoardNote = {
+      id:
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim()
+          : `note_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
+      recipient: typeof body.recipient === 'string' ? body.recipient.trim().slice(0, 120) : '',
+      content,
+      paperStyle: typeof body.paperStyle === 'string' ? body.paperStyle : 'kraft',
+      pinStyle: typeof body.pinStyle === 'string' ? body.pinStyle : 'washi-gold',
+      fontStyle: typeof body.fontStyle === 'string' ? body.fontStyle : 'sans',
+      rotation:
+        typeof body.rotation === 'number'
+          ? body.rotation
+          : Number(((Math.random() - 0.5) * 4).toFixed(2)),
+      heartCount: 0,
+      createdAt:
+        typeof body.createdAt === 'string' && body.createdAt
+          ? body.createdAt
+          : new Date().toISOString(),
+    };
+
+    const list = loadBoardNotesFromFile();
+    const filtered = list.filter((n) => n.id !== newNote.id);
+    filtered.unshift(newNote);
+    saveBoardNotesToFile(filtered);
+
+    void fbSetDoc(fbDoc(serverFirestore, 'boardNotes', newNote.id), newNote).catch(() => {});
+    res.status(201).json({ note: newNote });
+  });
+
+  app.post('/api/board-notes/:id/heart', (req, res) => {
+    const { id } = req.params;
+    const list = loadBoardNotesFromFile();
+    const item = list.find((n) => n.id === id);
+    if (!item) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+    item.heartCount = (item.heartCount || 0) + 1;
+    saveBoardNotesToFile(list);
+    void fbSetDoc(fbDoc(serverFirestore, 'boardNotes', item.id), item).catch(() => {});
+    res.json({ note: item });
+  });
+
+  app.delete('/api/board-notes/:id', (req, res) => {
+    const { id } = req.params;
+    const list = loadBoardNotesFromFile().filter((n) => n.id !== id);
+    saveBoardNotesToFile(list);
     res.json({ success: true });
   });
 
