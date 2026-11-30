@@ -10,6 +10,7 @@ import {
   getDocs as fbGetDocs,
   doc as fbDoc,
   setDoc as fbSetDoc,
+  deleteDoc as fbDeleteDoc,
 } from 'firebase/firestore';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -168,7 +169,14 @@ function saveWhitelistToFile(list: WhitelistItem[]): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(SPICY_WHITELIST_FILE, JSON.stringify(list, null, 2), 'utf-8');
+    const serialized = JSON.stringify(list, null, 2);
+    fs.writeFileSync(SPICY_WHITELIST_FILE, serialized, 'utf-8');
+
+    const publicDataDir = path.join(__dirname, 'public', 'data');
+    if (!fs.existsSync(publicDataDir)) {
+      fs.mkdirSync(publicDataDir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(publicDataDir, 'spicy_whitelist.json'), serialized, 'utf-8');
   } catch (err) {
     console.error('Failed to write spicy_whitelist.json:', err);
   }
@@ -1195,6 +1203,13 @@ async function startServer() {
           note: `Duyệt ảnh 18+ (${updated.userName || cleanEmail})`,
         });
       }
+    } else if (status === 'rejected' && updated.userEmail) {
+      const cleanEmail = updated.userEmail.trim().toLowerCase();
+      if (cleanEmail !== CREATOR_EMAIL.toLowerCase() && Array.isArray(db.spicyWhitelist)) {
+        db.spicyWhitelist = db.spicyWhitelist.filter(
+          (w) => w.email.trim().toLowerCase() !== cleanEmail
+        );
+      }
     }
     saveDatabase(db);
     res.json({ verification: updated, whitelist: db.spicyWhitelist });
@@ -1227,8 +1242,7 @@ async function startServer() {
     }
     const list = db.spicyWhitelist || [];
     const inWhitelist = list.some((item) => item.email.toLowerCase().trim() === rawEmail);
-    const inVerifiedPhotos = (db.verifications || []).some((v) => v.userEmail.toLowerCase().trim() === rawEmail && v.status === 'verified');
-    res.json({ allowed: inWhitelist || inVerifiedPhotos, email: rawEmail });
+    res.json({ allowed: inWhitelist, email: rawEmail });
   });
 
   app.post('/api/spicy-whitelist', (req, res) => {
@@ -1268,8 +1282,19 @@ async function startServer() {
     }
     if (Array.isArray(db.spicyWhitelist)) {
       db.spicyWhitelist = db.spicyWhitelist.filter((w) => w.email.toLowerCase().trim() !== targetEmail);
-      saveDatabase(db);
     }
+    if (Array.isArray(db.verifications)) {
+      db.verifications = db.verifications.filter(
+        (v) => (v.userEmail || '').toLowerCase().trim() !== targetEmail
+      );
+    }
+    saveDatabase(db);
+
+    const docId = targetEmail.replace(/[^a-z0-9@._-]/g, '_').slice(0, 120);
+    if (docId) {
+      void fbDeleteDoc(fbDoc(serverFirestore, 'spicyWhitelist', docId)).catch(() => {});
+    }
+
     res.json({ success: true, whitelist: db.spicyWhitelist || [] });
   });
 

@@ -34,6 +34,7 @@ import {
   saveSpicyEmailToFirestore,
   deleteSpicyEmailFromFirestore,
   fetchSpicyWhitelistFromFirestore,
+  checkSpicyEmailInFirestore,
   saveVerificationToFirestore,
   fetchVerificationsFromFirestore,
   fetchUserVerificationFromFirestore,
@@ -161,6 +162,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   const [showNotifySettings, setShowNotifySettings] = useState(false);
   const [discordWebhookUrl, setDiscordWebhookUrl] = useState('');
   const [spicyVerificationEnabled, setSpicyVerificationEnabled] = useState(true);
+  const [isIndividuallyWhitelisted, setIsIndividuallyWhitelisted] = useState(false);
   const [isSavingNotify, setIsSavingNotify] = useState(false);
   const [isTestingNotify, setIsTestingNotify] = useState(false);
   const [isRemindingDiscord, setIsRemindingDiscord] = useState(false);
@@ -242,7 +244,50 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
       latest = cloudTime >= serverTime ? cloudRecord : serverRecord;
     }
 
+    let inWhitelist = false;
+    if (cleanEmail && !isStrictOwner) {
+      try {
+        const checkRes = await fetch(
+          `/api/spicy-access/check?email=${encodeURIComponent(cleanEmail)}`
+        );
+        if (
+          checkRes.ok &&
+          checkRes.headers.get('content-type')?.includes('application/json')
+        ) {
+          const checkData = await checkRes.json();
+          inWhitelist = Boolean(checkData.allowed);
+        } else {
+          inWhitelist = await checkSpicyEmailInFirestore(cleanEmail);
+        }
+      } catch {
+        inWhitelist = await checkSpicyEmailInFirestore(cleanEmail);
+      }
+      setIsIndividuallyWhitelisted(inWhitelist);
+    }
+
+    try {
+      const settings = await fetchNotificationSettingsFromFirestore();
+      setSpicyVerificationEnabled(settings.spicyVerificationEnabled !== false);
+    } catch {
+      // Ignore
+    }
+
     if (latest) {
+      // If status is 'verified', verify that the email has not been removed from spicyWhitelist
+      if (latest.status === 'verified' && cleanEmail && !isStrictOwner) {
+        if (!inWhitelist) {
+          setUserVerification(null);
+          try {
+            localStorage.removeItem(getUserVerificationCacheKey(uid));
+            localStorage.removeItem(`takoyaki_spicy_vip_${cleanEmail}`);
+          } catch {
+            // Ignore
+          }
+          setIsLoadingUserVerify(false);
+          return;
+        }
+      }
+
       setUserVerification(latest);
       try {
         localStorage.setItem(getUserVerificationCacheKey(uid), JSON.stringify(latest));
@@ -260,7 +305,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     }
 
     setIsLoadingUserVerify(false);
-  }, [currentUser, onSpicyAccessGranted]);
+  }, [currentUser, isStrictOwner, onSpicyAccessGranted]);
 
   useEffect(() => {
     if (currentUser) {
@@ -393,9 +438,15 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
 
     const cloudList = await fetchVerificationsFromFirestore();
 
+    // Only use localList as fallback when both server and cloud are empty/offline
+    const liveSources =
+      serverList.length > 0 || cloudList.length > 0
+        ? [...serverList, ...cloudList]
+        : localList;
+
     // Merge by userId so each customer has 1 canonical verification entry
     const byUser = new Map<string, AgeVerificationRequest>();
-    for (const item of [...localList, ...serverList, ...cloudList]) {
+    for (const item of liveSources) {
       if (item && item.userId && item.userEmail) {
         const existing = byUser.get(item.userId);
         if (!existing) {
@@ -422,7 +473,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     setIsLoadingVerifications(false);
   }, [isStrictOwner]);
 
-  // Load and 3-way sync whitelist (Server + Firestore + LocalStorage)
+  // Load and sync whitelist (Server + Firestore, with localStorage only as offline fallback)
   const loadWhitelist = useCallback(async () => {
     if (!isStrictOwner) {
       setWhitelist([]);
@@ -430,7 +481,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     }
     setIsLoadingWhitelist(true);
 
-    // 1. Load from localStorage cache
+    // 1. Load from localStorage cache (offline fallback only)
     let localItems: SpicyWhitelistItem[] = [];
     try {
       const cached = localStorage.getItem(WHITELIST_CACHE_KEY);
@@ -444,11 +495,15 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
 
     // 2. Load from Server API
     let serverItems: SpicyWhitelistItem[] = [];
+    let serverLoaded = false;
     try {
       const res = await fetch('/api/spicy-whitelist');
       if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
         const data = await res.json();
-        if (Array.isArray(data.whitelist)) serverItems = data.whitelist;
+        if (Array.isArray(data.whitelist)) {
+          serverItems = data.whitelist;
+          serverLoaded = true;
+        }
       }
     } catch {
       // Ignore
@@ -457,9 +512,14 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     // 3. Load from Firestore Cloud DB
     const cloudItems = await fetchSpicyWhitelistFromFirestore();
 
-    // 4. Merge all 3 sources so zero emails are ever lost
+    // 4. Use live sources (Firestore + Server) without resurrecting deleted items from localStorage
+    const sourceItems =
+      cloudItems.length > 0 || serverLoaded
+        ? [...cloudItems, ...serverItems]
+        : localItems;
+
     const map = new Map<string, SpicyWhitelistItem>();
-    for (const item of [...localItems, ...cloudItems, ...serverItems]) {
+    for (const item of sourceItems) {
       if (item && item.email) {
         const key = item.email.trim().toLowerCase();
         const existing = map.get(key);
@@ -476,18 +536,20 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     saveLocalCache(merged);
     setIsLoadingWhitelist(false);
 
-    // 5. Backfill any missing items to Server and Firestore in background
-    const serverEmails = new Set(serverItems.map((i) => i.email.toLowerCase()));
-    const missingOnServer = merged
-      .filter((i) => !serverEmails.has(i.email.toLowerCase()))
-      .map((i) => i.email);
+    // 5. Sync between Server and Firestore if needed
+    if (serverLoaded) {
+      const serverEmails = new Set(serverItems.map((i) => i.email.toLowerCase()));
+      const missingOnServer = merged
+        .filter((i) => !serverEmails.has(i.email.toLowerCase()))
+        .map((i) => i.email);
 
-    if (missingOnServer.length > 0) {
-      fetch('/api/spicy-whitelist/bulk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ emails: missingOnServer }),
-      }).catch(() => {});
+      if (missingOnServer.length > 0) {
+        fetch('/api/spicy-whitelist/bulk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emails: missingOnServer }),
+        }).catch(() => {});
+      }
     }
 
     const cloudEmails = new Set(cloudItems.map((i) => i.email.toLowerCase()));
@@ -873,7 +935,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     }
   };
 
-  // Handle deleting email (removes from Server + Firestore + LocalStorage)
+  // Handle deleting email (removes from Server + Firestore + Verifications + LocalStorage)
   const handleDeleteEmail = async (emailToDelete: string) => {
     const target = emailToDelete.trim().toLowerCase();
     if (target === 'hoangyendo1212@gmail.com') {
@@ -881,7 +943,40 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
       return;
     }
 
-    void deleteSpicyEmailFromFirestore(target);
+    // 1. Immediately update local state & caches so UI reflects deletion right away
+    const filteredLocal = whitelist.filter((w) => w.email.toLowerCase().trim() !== target);
+    setWhitelist(filteredLocal);
+    saveLocalCache(filteredLocal);
+    try {
+      localStorage.removeItem(`takoyaki_spicy_vip_${target}`);
+    } catch {
+      // Ignore
+    }
+
+    // 2. Also remove any matching 18+ verification records for this email so it cannot re-grant spicy access
+    const matchingVerifications = verifications.filter(
+      (v) => (v.userEmail || '').trim().toLowerCase() === target
+    );
+    if (matchingVerifications.length > 0) {
+      const remainingVerifications = verifications.filter(
+        (v) => (v.userEmail || '').trim().toLowerCase() !== target
+      );
+      setVerifications(remainingVerifications);
+      saveVerificationsCache(remainingVerifications);
+      for (const v of matchingVerifications) {
+        const docId = v.id || `verify_${v.userId}`;
+        void deleteVerificationFromFirestore(docId);
+        if (v.id && v.id !== `verify_${v.userId}`) {
+          void deleteVerificationFromFirestore(`verify_${v.userId}`);
+        }
+        fetch(`/api/verifications/${encodeURIComponent(docId)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
+    }
+
+    // 3. Delete from Firestore and Server API
+    await deleteSpicyEmailFromFirestore(target);
 
     try {
       const res = await fetch(`/api/spicy-whitelist/${encodeURIComponent(target)}`, {
@@ -891,23 +986,16 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
       if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
         const data = await res.json();
         const nextList = Array.isArray(data.whitelist)
-          ? data.whitelist
-          : whitelist.filter((w) => w.email.toLowerCase() !== target);
+          ? data.whitelist.filter((w: SpicyWhitelistItem) => w.email.toLowerCase().trim() !== target)
+          : filteredLocal;
         setWhitelist(nextList);
         saveLocalCache(nextList);
-        showNotification(`✓ Đã thu hồi quyền của ${emailToDelete}`);
-      } else {
-        const nextList = whitelist.filter((w) => w.email.toLowerCase() !== target);
-        setWhitelist(nextList);
-        saveLocalCache(nextList);
-        showNotification(`✓ Đã thu hồi quyền của ${emailToDelete}`);
       }
     } catch {
-      const nextList = whitelist.filter((w) => w.email.toLowerCase() !== target);
-      setWhitelist(nextList);
-      saveLocalCache(nextList);
-      showNotification(`✓ Đã thu hồi quyền của ${emailToDelete}`);
+      // Ignore on static mode
     }
+
+    showNotification(`✓ Đã thu hồi toàn bộ quyền ăn Vị Cay Tê của ${emailToDelete}`);
   };
 
   // Export whitelist JSON for safe local backup
@@ -1122,7 +1210,10 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   });
 
   const isUserVerifiedOrAllowed =
-    isStrictOwner || isSpicyAllowed || userVerification?.status === 'verified';
+    isStrictOwner ||
+    isIndividuallyWhitelisted ||
+    (spicyVerificationEnabled && isSpicyAllowed) ||
+    userVerification?.status === 'verified';
 
   // If not logged in, prompt user to sign in
   if (!currentUser) {
@@ -1568,6 +1659,21 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 text-[#E57C29] ${isLoadingUserVerify ? 'animate-spin' : ''}`} />
                 <span>Kiểm tra trạng thái</span>
               </button>
+            </div>
+
+            {/* Notice Box from Cáo Bel */}
+            <div className="p-3.5 sm:p-4 rounded-xl bg-[#FFF7ED] border border-[#FDBA74] text-xs sm:text-sm text-[#54382E] flex items-start gap-3 leading-relaxed shadow-2xs">
+              <div className="w-8 h-8 rounded-xl bg-[#FFEDD5] border border-[#FDBA74] flex items-center justify-center text-[#EA580C] shrink-0 mt-0.5">
+                <Bell className="w-4 h-4" />
+              </div>
+              <div className="space-y-1">
+                <p className="font-bold text-[#9A3412]">
+                  📢 Thông báo từ Cáo Bel:
+                </p>
+                <p className="text-[#432314] font-medium">
+                  Hiện tại Cáo Bel chưa xiết vị Cay tê nhưng trong tương lai chắc chắn Cáo sẽ xiết. Nếu thực khách muốn gửi ảnh trước cho Cáo Bel duyệt thì cứ gửi nhe. Còn hong thì vị Cay tê vẫn đang mở khum bị giới hạn nè
+                </p>
+              </div>
             </div>
 
             {/* CASE 1: ALREADY VERIFIED OR WHITELISTED */}

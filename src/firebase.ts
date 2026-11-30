@@ -818,10 +818,39 @@ export async function saveSpicyEmailToFirestore(item: SpicyWhitelistItem): Promi
 }
 
 export async function deleteSpicyEmailFromFirestore(email: string): Promise<void> {
-  const docId = emailToDocId(email);
+  const cleanEmail = email.trim().toLowerCase();
+  const docId = emailToDocId(cleanEmail);
   if (!docId) return;
   try {
     await deleteDoc(doc(db, 'spicyWhitelist', docId));
+    // Also remove any doc in spicyWhitelist whose email field matches cleanEmail
+    const snap = await getDocs(collection(db, 'spicyWhitelist'));
+    const deletePromises: Promise<void>[] = [];
+    snap.forEach((d) => {
+      const data = d.data();
+      if (data && typeof data.email === 'string' && data.email.trim().toLowerCase() === cleanEmail) {
+        deletePromises.push(deleteDoc(doc(db, 'spicyWhitelist', d.id)));
+      }
+    });
+    // Also remove any 18+ verification record for this email so it cannot re-grant spicy access
+    try {
+      const vSnap = await getDocs(collection(db, 'verifications'));
+      vSnap.forEach((d) => {
+        const vData = d.data();
+        if (
+          vData &&
+          typeof vData.userEmail === 'string' &&
+          vData.userEmail.trim().toLowerCase() === cleanEmail
+        ) {
+          deletePromises.push(deleteDoc(doc(db, 'verifications', d.id)));
+        }
+      });
+    } catch {
+      // Ignore if not creator
+    }
+    if (deletePromises.length > 0) {
+      await Promise.allSettled(deletePromises);
+    }
   } catch (error) {
     console.warn('Firestore spicyWhitelist delete notice:', error);
   }

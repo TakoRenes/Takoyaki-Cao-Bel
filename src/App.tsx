@@ -22,7 +22,6 @@ import {
   incrementBoardNoteHeartInFirestore,
   deleteBoardNoteFromFirestore,
   checkSpicyEmailInFirestore,
-  fetchUserVerificationFromFirestore,
   fetchVerificationsFromFirestore,
   fetchNotificationSettingsFromFirestore,
   UserLoyaltyStats,
@@ -161,7 +160,7 @@ export default function App() {
       }
     }
 
-    // 2. Verify with Web Server, Static JSON (GitHub Pages), and Firestore Cloud
+    // Verify with Web Server and Firestore Cloud (spicyWhitelist is the strict source of truth)
     async function checkSpicyAccess() {
       let allowed = false;
       const settings = await fetchNotificationSettingsFromFirestore();
@@ -170,22 +169,31 @@ export default function App() {
       } else if (!cleanEmail) {
         allowed = false;
       } else {
+        let serverResponded = false;
+        let serverAllowed = false;
         try {
           const res = await fetch(
             `/api/spicy-access/check?email=${encodeURIComponent(cleanEmail)}`
           );
           if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
             const data = await res.json();
-            if (data.allowed) allowed = true;
+            serverResponded = true;
+            serverAllowed = Boolean(data.allowed);
           }
         } catch {
           // Fallback for GitHub Pages static hosting
         }
 
-        if (!allowed) {
+        const inCloud = await checkSpicyEmailInFirestore(cleanEmail);
+
+        if (serverResponded) {
+          allowed = serverAllowed || inCloud;
+        } else if (inCloud) {
+          allowed = true;
+        } else {
           try {
             const staticRes = await fetch(`${import.meta.env.BASE_URL}data/spicy_whitelist.json`);
-            if (staticRes.ok) {
+            if (staticRes.ok && staticRes.headers.get('content-type')?.includes('application/json')) {
               const list = await staticRes.json();
               if (
                 Array.isArray(list) &&
@@ -198,21 +206,6 @@ export default function App() {
             // Ignore
           }
         }
-
-        if (!allowed) {
-          const inCloud = await checkSpicyEmailInFirestore(cleanEmail);
-          if (inCloud) allowed = true;
-        }
-
-        if (!allowed && currentUser?.uid) {
-          const verifyRecord = await fetchUserVerificationFromFirestore(
-            currentUser.uid,
-            cleanEmail
-          );
-          if (verifyRecord?.status === 'verified') {
-            allowed = true;
-          }
-        }
       }
 
       if (!isCancelled) {
@@ -223,6 +216,9 @@ export default function App() {
               localStorage.setItem(vipCacheKey, 'true');
             } else if (!allowed) {
               localStorage.removeItem(vipCacheKey);
+              if (currentUser?.uid) {
+                localStorage.removeItem(`takoyaki_user_verification_${currentUser.uid}_v1`);
+              }
             }
           } catch {
             // Ignore
@@ -230,9 +226,12 @@ export default function App() {
         }
       }
     }
+
     checkSpicyAccess();
+    const interval = setInterval(checkSpicyAccess, 10000);
     return () => {
       isCancelled = true;
+      clearInterval(interval);
     };
   }, [currentUser, isCreatorMode, activeTab]);
 
