@@ -196,6 +196,44 @@
         }
       },
       "required": ["content", "paperStyle", "createdAt"]
+    },
+    "SpecialTray": {
+      "title": "SpecialTray",
+      "description": "A curated wooden tray collection of takoyaki characters displayed to all users server-wide.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "colorTheme": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "characterIds": {
+          "type": "array"
+        },
+        "order": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 50
+        }
+      },
+      "required": ["name", "colorTheme", "characterIds", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -222,6 +260,12 @@
         "$ref": "#/entities/BoardNote"
       },
       "description": "Stores anonymous sticky notes pinned onto the stall blackboard."
+    },
+    "/specialTrays/{trayId}": {
+      "schema": {
+        "$ref": "#/entities/SpecialTray"
+      },
+      "description": "Stores curated wooden takoyaki collection trays created by the admin for all users server-wide."
     }
   }
 }

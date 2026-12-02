@@ -34,6 +34,8 @@ import {
   BoardNotePaperStyle,
   BoardNotePinStyle,
   BoardNoteFontStyle,
+  SpecialTray,
+  SpecialTrayColorTheme,
 } from './types';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -1473,7 +1475,125 @@ export async function deleteBoardNoteFromFirestore(noteId: string): Promise<void
   }
 }
 
+// =========================================================================
+// SPECIAL WOODEN COLLECTION TRAYS (FIRESTORE + SERVER + LOCALSTORAGE)
+// =========================================================================
 
+const VALID_SPECIAL_TRAY_THEMES = new Set<SpecialTrayColorTheme>([
+  'hinoki',
+  'walnut',
+  'urushi-red',
+  'matcha-wood',
+  'sakura-wood',
+  'ocean-indigo',
+  'charcoal-gold',
+  'honey-amber',
+]);
 
+function normalizeSpecialTrayDoc(id: string, data: Record<string, unknown>): SpecialTray | null {
+  if (!data || typeof data.name !== 'string' || !data.name.trim()) return null;
+  const colorTheme = VALID_SPECIAL_TRAY_THEMES.has(data.colorTheme as SpecialTrayColorTheme)
+    ? (data.colorTheme as SpecialTrayColorTheme)
+    : 'hinoki';
+  const characterIds = Array.isArray(data.characterIds)
+    ? data.characterIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  const createdAt =
+    typeof data.createdAt === 'string' && data.createdAt
+      ? data.createdAt
+      : new Date().toISOString();
+  const updatedAt =
+    typeof data.updatedAt === 'string' && data.updatedAt
+      ? data.updatedAt
+      : createdAt;
+  return {
+    id,
+    name: data.name.trim().slice(0, 160),
+    description: typeof data.description === 'string' ? data.description.trim().slice(0, 500) : '',
+    colorTheme,
+    characterIds,
+    order: typeof data.order === 'number' && !Number.isNaN(data.order) ? data.order : 0,
+    createdAt,
+    updatedAt,
+  };
+}
 
+export function subscribeToSpecialTrays(
+  onUpdate: (trays: SpecialTray[]) => void
+): () => void {
+  const traysCollection = collection(db, 'specialTrays');
+  const unsubscribe = onSnapshot(
+    traysCollection,
+    (snapshot) => {
+      const items: SpecialTray[] = [];
+      snapshot.forEach((docSnap) => {
+        const parsed = normalizeSpecialTrayDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>
+        );
+        if (parsed) items.push(parsed);
+      });
+      items.sort((a, b) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      });
+      onUpdate(items);
+    },
+    (error) => {
+      console.warn('Firestore specialTrays snapshot notice (using server backup):', error?.message || error);
+    }
+  );
 
+  return () => {
+    unsubscribe();
+  };
+}
+
+export async function fetchSpecialTraysFromFirestore(): Promise<SpecialTray[]> {
+  try {
+    const snap = await getDocs(collection(db, 'specialTrays'));
+    const items: SpecialTray[] = [];
+    snap.forEach((docSnap) => {
+      const parsed = normalizeSpecialTrayDoc(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>
+      );
+      if (parsed) items.push(parsed);
+    });
+    items.sort((a, b) => {
+      if (a.order !== b.order) return a.order - b.order;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+    return items;
+  } catch (error) {
+    console.warn('Firestore fetchSpecialTrays notice:', error);
+    return [];
+  }
+}
+
+export async function saveSpecialTrayToFirestore(tray: SpecialTray): Promise<void> {
+  const safeId = tray.id.slice(0, 128);
+  try {
+    await setDoc(doc(db, 'specialTrays', safeId), {
+      id: safeId,
+      name: (tray.name || 'Khay Đặc Biệt').trim().slice(0, 160),
+      description: (tray.description || '').trim().slice(0, 500),
+      colorTheme: tray.colorTheme || 'hinoki',
+      characterIds: Array.isArray(tray.characterIds) ? tray.characterIds.slice(0, 200) : [],
+      order: typeof tray.order === 'number' ? tray.order : 0,
+      createdAt: tray.createdAt || new Date().toISOString(),
+      updatedAt: tray.updatedAt || new Date().toISOString(),
+    });
+  } catch (error) {
+    console.warn('Firestore saveSpecialTray notice:', error);
+  }
+}
+
+export async function deleteSpecialTrayFromFirestore(trayId: string): Promise<void> {
+  const safeId = trayId.slice(0, 128);
+  try {
+    await deleteDoc(doc(db, 'specialTrays', safeId));
+  } catch (error) {
+    console.warn('Firestore deleteSpecialTray notice:', error);
+  }
+}

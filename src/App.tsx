@@ -21,6 +21,9 @@ import {
   saveBoardNoteToFirestore,
   incrementBoardNoteHeartInFirestore,
   deleteBoardNoteFromFirestore,
+  subscribeToSpecialTrays,
+  saveSpecialTrayToFirestore,
+  deleteSpecialTrayFromFirestore,
   checkSpicyEmailInFirestore,
   fetchVerificationsFromFirestore,
   fetchNotificationSettingsFromFirestore,
@@ -37,6 +40,7 @@ import {
   FeedbackCreateInput,
   BoardNote,
   BoardNoteCreateInput,
+  SpecialTray,
   ActiveTab,
 } from './types';
 import { Navbar } from './components/Navbar';
@@ -47,6 +51,7 @@ import { TakoyakiTraySection } from './components/TakoyakiTraySection';
 import { MyTakoyakiBox } from './components/MyTakoyakiBox';
 import { FeedbackSection } from './components/FeedbackSection';
 import { ChalkboardSection } from './components/ChalkboardSection';
+import { SpecialTraysSection } from './components/SpecialTraysSection';
 import { UserProfilePage } from './components/UserProfilePage';
 import { playGreetingSound } from './utils/greetingSound';
 import { Search, X, ChefHat, Flame, LogIn, LogOut, UserCheck, User as UserIcon, Lock, Bell } from 'lucide-react';
@@ -56,6 +61,7 @@ const getAccountBoxCacheKey = (uid: string) => `takoyaki_user_box_${uid}_v1`;
 const CHARACTERS_CACHE_KEY = 'takoyaki_characters_cache_v4';
 const FEEDBACKS_CACHE_KEY = 'takoyaki_feedbacks_cache_v4';
 const BOARD_NOTES_CACHE_KEY = 'takoyaki_board_notes_cache_v1';
+const SPECIAL_TRAYS_CACHE_KEY = 'takoyaki_special_trays_cache_v1';
 const ACTIVE_TAB_STORAGE_KEY = 'takoyaki_active_tab_v2';
 
 export default function App() {
@@ -103,6 +109,19 @@ export default function App() {
     return [];
   });
   const [isRefreshingBoardNotes, setIsRefreshingBoardNotes] = useState<boolean>(false);
+  const [specialTrays, setSpecialTrays] = useState<SpecialTray[]>(() => {
+    try {
+      const saved = localStorage.getItem(SPECIAL_TRAYS_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore
+    }
+    return [];
+  });
+  const [isRefreshingSpecialTrays, setIsRefreshingSpecialTrays] = useState<boolean>(false);
   // Start on the outer welcome page ('welcome')
   const [activeTab, setActiveTab] = useState<ActiveTab>('welcome');
   const [selectedCharacter, setSelectedCharacter] = useState<TakoyakiCharacter | null>(null);
@@ -824,6 +843,130 @@ export default function App() {
     }
   }, [activeTab]);
 
+  // Authoritative global specialTrays loader from Server + Static JSON + Firestore
+  const loadSpecialTrays = async (showLoadingIndicator = false) => {
+    if (showLoadingIndicator) setIsRefreshingSpecialTrays(true);
+    try {
+      let incomingTrays: SpecialTray[] | null = null;
+      try {
+        const res = await fetch('/api/special-trays');
+        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = await res.json();
+          if (Array.isArray(data.trays)) {
+            incomingTrays = data.trays;
+          }
+        }
+      } catch {
+        // Fallback for GitHub Pages static mode
+      }
+
+      if (!incomingTrays) {
+        try {
+          const staticRes = await fetch(`${import.meta.env.BASE_URL}data/special_trays.json`);
+          if (staticRes.ok && staticRes.headers.get('content-type')?.includes('application/json')) {
+            const list = await staticRes.json();
+            if (Array.isArray(list)) {
+              incomingTrays = list;
+            }
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (incomingTrays) {
+        const listToMerge = incomingTrays;
+        setSpecialTrays((prev) => {
+          const byId = new Map<string, SpecialTray>();
+          for (const item of prev) {
+            if (item && item.id) byId.set(item.id, item);
+          }
+          for (const item of listToMerge) {
+            if (item && item.id) {
+              const existing = byId.get(item.id);
+              const incomingTime = new Date(item.updatedAt || item.createdAt || 0).getTime();
+              const existingTime = existing
+                ? new Date(existing.updatedAt || existing.createdAt || 0).getTime()
+                : -1;
+              if (!existing || incomingTime >= existingTime) {
+                byId.set(item.id, item);
+              }
+            }
+          }
+          const merged = Array.from(byId.values()).sort((a, b) => {
+            if ((a.order ?? 0) !== (b.order ?? 0)) return (a.order ?? 0) - (b.order ?? 0);
+            return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+          });
+          try {
+            localStorage.setItem(SPECIAL_TRAYS_CACHE_KEY, JSON.stringify(merged));
+          } catch {
+            // Ignore
+          }
+          return merged;
+        });
+      }
+    } catch (err) {
+      console.warn('Special trays load notice:', err);
+    } finally {
+      if (showLoadingIndicator) setIsRefreshingSpecialTrays(false);
+    }
+  };
+
+  useEffect(() => {
+    let isCancelled = false;
+    loadSpecialTrays(false);
+
+    const unsubscribeTrays = subscribeToSpecialTrays(async (cloudTrays) => {
+      if (isCancelled) return;
+      if (cloudTrays.length > 0) {
+        try {
+          const syncRes = await fetch('/api/special-trays/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ trays: cloudTrays }),
+          });
+          if (syncRes.ok && !isCancelled) {
+            const syncData = await syncRes.json();
+            if (Array.isArray(syncData.trays)) {
+              setSpecialTrays(syncData.trays);
+              try {
+                localStorage.setItem(SPECIAL_TRAYS_CACHE_KEY, JSON.stringify(syncData.trays));
+              } catch {
+                // Ignore
+              }
+              return;
+            }
+          }
+        } catch {
+          // Fallback to cloud list directly
+        }
+        if (!isCancelled) {
+          setSpecialTrays(cloudTrays);
+          try {
+            localStorage.setItem(SPECIAL_TRAYS_CACHE_KEY, JSON.stringify(cloudTrays));
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    });
+
+    return () => {
+      isCancelled = true;
+      unsubscribeTrays();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'special') {
+      loadSpecialTrays(false);
+      const interval = setInterval(() => {
+        loadSpecialTrays(false);
+      }, 8000);
+      return () => clearInterval(interval);
+    }
+  }, [activeTab]);
+
   //All published characters
   const publishedCharacters = useMemo(
     () => characters.filter((c) => c.status === 'published'),
@@ -1301,6 +1444,83 @@ export default function App() {
     }
   };
 
+  // Save or update a Special Wooden Collection Tray (Creator only — syncs across Firestore + Server + LocalStorage)
+  const handleSaveSpecialTray = async (tray: SpecialTray) => {
+    if (!isCreatorMode) return;
+    setSpecialTrays((prev) => {
+      const exists = prev.some((t) => t.id === tray.id);
+      const next = exists
+        ? prev.map((t) => (t.id === tray.id ? tray : t))
+        : [...prev, tray];
+      const sorted = [...next].sort((a, b) => {
+        if ((a.order ?? 0) !== (b.order ?? 0)) return (a.order ?? 0) - (b.order ?? 0);
+        return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+      });
+      try {
+        localStorage.setItem(SPECIAL_TRAYS_CACHE_KEY, JSON.stringify(sorted));
+      } catch {
+        // Ignore
+      }
+      return sorted;
+    });
+
+    await saveSpecialTrayToFirestore(tray);
+    try {
+      await fetch('/api/special-trays', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(tray),
+      });
+    } catch {
+      // Ignore on static hosting
+    }
+  };
+
+  // Reorder multiple Special Trays (Creator only)
+  const handleReorderSpecialTrays = async (updatedTrays: SpecialTray[]) => {
+    if (!isCreatorMode) return;
+    setSpecialTrays(updatedTrays);
+    try {
+      localStorage.setItem(SPECIAL_TRAYS_CACHE_KEY, JSON.stringify(updatedTrays));
+    } catch {
+      // Ignore
+    }
+
+    await Promise.all(updatedTrays.map((t) => saveSpecialTrayToFirestore(t)));
+    try {
+      await fetch('/api/special-trays/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trays: updatedTrays }),
+      });
+    } catch {
+      // Ignore on static hosting
+    }
+  };
+
+  // Delete a Special Wooden Collection Tray (Creator only)
+  const handleDeleteSpecialTray = async (trayId: string) => {
+    if (!isCreatorMode) return;
+    setSpecialTrays((prev) => {
+      const next = prev.filter((t) => t.id !== trayId);
+      try {
+        localStorage.setItem(SPECIAL_TRAYS_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    await deleteSpecialTrayFromFirestore(trayId);
+    try {
+      await fetch(`/api/special-trays/${encodeURIComponent(trayId)}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // Ignore on static hosting
+    }
+  };
+
   const handleGoogleLogin = async () => {
     if (isSigningIn) return;
     setAuthError(null);
@@ -1553,6 +1773,21 @@ export default function App() {
               onPlayCharacter={handlePlayCharacter}
             />
           </div>
+        )}
+
+        {activeTab === 'special' && (
+          <SpecialTraysSection
+            trays={specialTrays}
+            characters={publishedCharacters}
+            favorites={favorites}
+            isCreatorMode={isCreatorMode}
+            isRefreshing={isRefreshingSpecialTrays}
+            onSelectCharacter={handleSelectCharacter}
+            onSaveTray={handleSaveSpecialTray}
+            onDeleteTray={handleDeleteSpecialTray}
+            onReorderTrays={handleReorderSpecialTrays}
+            onRefreshTrays={() => loadSpecialTrays(true)}
+          />
         )}
 
         {activeTab === 'my-box' && (

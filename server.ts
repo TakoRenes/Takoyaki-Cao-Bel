@@ -36,6 +36,7 @@ const DB_FILE = path.join(DATA_DIR, 'characters.json');
 const SPICY_WHITELIST_FILE = path.join(DATA_DIR, 'spicy_whitelist.json');
 const FEEDBACKS_FILE = path.join(DATA_DIR, 'feedbacks.json');
 const BOARD_NOTES_FILE = path.join(DATA_DIR, 'board_notes.json');
+const SPECIAL_TRAYS_FILE = path.join(DATA_DIR, 'special_trays.json');
 const SITE_ASSETS_FILE = path.join(DATA_DIR, 'site_assets.json');
 const NOTIFICATION_SETTINGS_FILE = path.join(DATA_DIR, 'notification_settings.json');
 const PUBLIC_AISTUDIO_DIR = path.join(__dirname, 'public', 'assets', 'aistudio');
@@ -103,6 +104,17 @@ interface StoredBoardNote {
   rotation: number;
   heartCount: number;
   createdAt: string;
+}
+
+interface StoredSpecialTray {
+  id: string;
+  name: string;
+  description?: string;
+  colorTheme: string;
+  characterIds: string[];
+  order: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 interface StoredVerification {
@@ -239,6 +251,48 @@ function saveBoardNotesToFile(list: StoredBoardNote[]): void {
     fs.writeFileSync(path.join(publicDataDir, 'board_notes.json'), serialized, 'utf-8');
   } catch (err) {
     console.error('Failed to write board_notes.json:', err);
+  }
+}
+
+function loadSpecialTraysFromFile(): StoredSpecialTray[] {
+  try {
+    if (fs.existsSync(SPECIAL_TRAYS_FILE)) {
+      const raw = fs.readFileSync(SPECIAL_TRAYS_FILE, 'utf-8');
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        return list
+          .filter((t) => t && typeof t.id === 'string' && typeof t.name === 'string')
+          .sort((a, b) => {
+            if ((a.order ?? 0) !== (b.order ?? 0)) return (a.order ?? 0) - (b.order ?? 0);
+            return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+          });
+      }
+    }
+  } catch (err) {
+    console.error('Failed to read special_trays.json:', err);
+  }
+  return [];
+}
+
+function saveSpecialTraysToFile(list: StoredSpecialTray[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const sorted = [...list].sort((a, b) => {
+      if ((a.order ?? 0) !== (b.order ?? 0)) return (a.order ?? 0) - (b.order ?? 0);
+      return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+    });
+    const serialized = JSON.stringify(sorted, null, 2);
+    fs.writeFileSync(SPECIAL_TRAYS_FILE, serialized, 'utf-8');
+
+    const publicDataDir = path.join(__dirname, 'public', 'data');
+    if (!fs.existsSync(publicDataDir)) {
+      fs.mkdirSync(publicDataDir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(publicDataDir, 'special_trays.json'), serialized, 'utf-8');
+  } catch (err) {
+    console.error('Failed to write special_trays.json:', err);
   }
 }
 
@@ -468,6 +522,62 @@ async function hydrateFromFirestoreOnStartup(): Promise<void> {
       for (const note of mergedNotes) {
         if (!cloudIds.has(note.id)) {
           void fbSetDoc(fbDoc(serverFirestore, 'boardNotes', note.id), note).catch(() => {});
+        }
+      }
+    } catch {}
+
+    // Hydrate & bidirectionally sync specialTrays between Firestore and local file
+    try {
+      const localTrays = loadSpecialTraysFromFile();
+      const trayMap = new Map<string, StoredSpecialTray>();
+      for (const t of localTrays) {
+        if (t && t.id) trayMap.set(t.id, t);
+      }
+      const cloudTrayIds = new Set<string>();
+      const stSnap = await fbGetDocs(fbCollection(serverFirestore, 'specialTrays'));
+      let traysChanged = false;
+      stSnap.forEach((d) => {
+        const data = d.data();
+        if (data && typeof data.name === 'string' && data.name.trim()) {
+          cloudTrayIds.add(d.id);
+          const existing = trayMap.get(d.id);
+          const cloudUpdated = new Date(data.updatedAt || data.createdAt || 0).getTime();
+          const localUpdated = existing
+            ? new Date(existing.updatedAt || existing.createdAt || 0).getTime()
+            : -1;
+          if (!existing || cloudUpdated >= localUpdated) {
+            trayMap.set(d.id, {
+              id: d.id,
+              name: data.name.trim().slice(0, 160),
+              description:
+                typeof data.description === 'string'
+                  ? data.description.trim().slice(0, 500)
+                  : existing?.description || '',
+              colorTheme:
+                typeof data.colorTheme === 'string'
+                  ? data.colorTheme
+                  : existing?.colorTheme || 'hinoki',
+              characterIds: Array.isArray(data.characterIds)
+                ? data.characterIds.filter((x: unknown): x is string => typeof x === 'string')
+                : existing?.characterIds || [],
+              order: typeof data.order === 'number' ? data.order : existing?.order ?? 0,
+              createdAt:
+                data.createdAt || existing?.createdAt || new Date().toISOString(),
+              updatedAt:
+                data.updatedAt || existing?.updatedAt || new Date().toISOString(),
+            });
+            traysChanged = true;
+          }
+        }
+      });
+
+      const mergedTrays = Array.from(trayMap.values());
+      if (traysChanged || mergedTrays.length > 0) {
+        saveSpecialTraysToFile(mergedTrays);
+      }
+      for (const tray of mergedTrays) {
+        if (!cloudTrayIds.has(tray.id)) {
+          void fbSetDoc(fbDoc(serverFirestore, 'specialTrays', tray.id), tray).catch(() => {});
         }
       }
     } catch {}
@@ -1048,6 +1158,139 @@ async function startServer() {
     const list = loadBoardNotesFromFile().filter((n) => n.id !== id);
     saveBoardNotesToFile(list);
     res.json({ success: true });
+  });
+
+  app.get('/api/special-trays', (_req, res) => {
+    const trays = loadSpecialTraysFromFile();
+    res.json({ trays });
+  });
+
+  app.post('/api/special-trays/sync', (req, res) => {
+    const incoming = Array.isArray(req.body?.trays) ? req.body.trays : [];
+    const current = loadSpecialTraysFromFile();
+    if (incoming.length === 0) {
+      res.json({ trays: current });
+      return;
+    }
+
+    const map = new Map<string, StoredSpecialTray>();
+    for (const item of current) {
+      if (item && item.id) map.set(item.id, item);
+    }
+    let changed = false;
+    for (const rawTray of incoming) {
+      if (!rawTray || typeof rawTray.id !== 'string' || !rawTray.id.trim()) continue;
+      if (typeof rawTray.name !== 'string' || !rawTray.name.trim()) continue;
+      const id = rawTray.id.trim();
+      const existing = map.get(id);
+      const incomingTime = new Date(rawTray.updatedAt || rawTray.createdAt || 0).getTime();
+      const existingTime = existing
+        ? new Date(existing.updatedAt || existing.createdAt || 0).getTime()
+        : -1;
+
+      if (!existing || incomingTime >= existingTime) {
+        const normalized: StoredSpecialTray = {
+          id,
+          name: rawTray.name.trim().slice(0, 160),
+          description:
+            typeof rawTray.description === 'string'
+              ? rawTray.description.trim().slice(0, 500)
+              : existing?.description || '',
+          colorTheme:
+            typeof rawTray.colorTheme === 'string'
+              ? rawTray.colorTheme
+              : existing?.colorTheme || 'hinoki',
+          characterIds: Array.isArray(rawTray.characterIds)
+            ? rawTray.characterIds.filter((x: unknown): x is string => typeof x === 'string')
+            : existing?.characterIds || [],
+          order:
+            typeof rawTray.order === 'number'
+              ? rawTray.order
+              : existing?.order ?? map.size,
+          createdAt:
+            typeof rawTray.createdAt === 'string' && rawTray.createdAt
+              ? rawTray.createdAt
+              : existing?.createdAt || new Date().toISOString(),
+          updatedAt:
+            typeof rawTray.updatedAt === 'string' && rawTray.updatedAt
+              ? rawTray.updatedAt
+              : new Date().toISOString(),
+        };
+        map.set(id, normalized);
+        changed = true;
+      }
+    }
+
+    const merged = Array.from(map.values()).sort((a, b) => {
+      if ((a.order ?? 0) !== (b.order ?? 0)) return (a.order ?? 0) - (b.order ?? 0);
+      return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+    });
+    if (changed) {
+      saveSpecialTraysToFile(merged);
+      for (const tray of merged) {
+        void fbSetDoc(fbDoc(serverFirestore, 'specialTrays', tray.id), tray).catch(() => {});
+      }
+    }
+    res.json({ trays: merged });
+  });
+
+  app.post('/api/special-trays', (req, res) => {
+    const body = req.body || {};
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 160) : '';
+    if (!name) {
+      res.status(400).json({ error: 'Tên khay không được để trống.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const list = loadSpecialTraysFromFile();
+    const id =
+      typeof body.id === 'string' && body.id.trim()
+        ? body.id.trim()
+        : `tray_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    const existing = list.find((t) => t.id === id);
+
+    const tray: StoredSpecialTray = {
+      id,
+      name,
+      description:
+        typeof body.description === 'string'
+          ? body.description.trim().slice(0, 500)
+          : existing?.description || '',
+      colorTheme:
+        typeof body.colorTheme === 'string'
+          ? body.colorTheme
+          : existing?.colorTheme || 'hinoki',
+      characterIds: Array.isArray(body.characterIds)
+        ? body.characterIds.filter((x: unknown): x is string => typeof x === 'string')
+        : existing?.characterIds || [],
+      order:
+        typeof body.order === 'number'
+          ? body.order
+          : existing?.order ?? list.length,
+      createdAt:
+        (typeof body.createdAt === 'string' && body.createdAt) ||
+        existing?.createdAt ||
+        now,
+      updatedAt:
+        (typeof body.updatedAt === 'string' && body.updatedAt) || now,
+    };
+
+    const nextList = list.some((t) => t.id === id)
+      ? list.map((t) => (t.id === id ? tray : t))
+      : [...list, tray];
+    saveSpecialTraysToFile(nextList);
+
+    void fbSetDoc(fbDoc(serverFirestore, 'specialTrays', tray.id), tray).catch(() => {});
+    res.status(201).json({ tray, trays: loadSpecialTraysFromFile() });
+  });
+
+  app.delete('/api/special-trays/:id', (req, res) => {
+    const { id } = req.params;
+    const list = loadSpecialTraysFromFile().filter((t) => t.id !== id);
+    saveSpecialTraysToFile(list);
+    void fbDeleteDoc(fbDoc(serverFirestore, 'specialTrays', id)).catch(() => {});
+    res.json({ success: true, trays: list });
   });
 
   app.get('/api/user-box/:uid', (req, res) => {

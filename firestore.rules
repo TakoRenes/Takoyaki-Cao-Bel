@@ -110,5 +110,26 @@ service cloud.firestore {
       );
       allow delete: if isValidId(noteId) && isCreatorAdmin();
     }
+
+    function isValidSpecialTray(data) {
+      return data.keys().hasAll(['name', 'colorTheme', 'characterIds', 'createdAt', 'updatedAt']) &&
+        data.name is string &&
+        data.name.size() > 0 &&
+        data.name.size() <= 160 &&
+        data.colorTheme is string &&
+        data.colorTheme.size() <= 40 &&
+        data.characterIds is list &&
+        data.characterIds.size() <= 200 &&
+        data.createdAt is string &&
+        data.createdAt.size() <= 50 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 50;
+    }
+
+    match /specialTrays/{trayId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(trayId) && (isCreatorAdmin() || isValidSpecialTray(incoming()));
+      allow delete: if isValidId(trayId) && isCreatorAdmin();
+    }
   }
 }

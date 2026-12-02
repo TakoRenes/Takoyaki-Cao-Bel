@@ -35,6 +35,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'discover', label: 'Discover' },
     { id: 'fresh', label: 'Fresh' },
     { id: 'ranking', label: 'Ranking' },
+    { id: 'special', label: 'Special' },
     {
       id: 'my-box',
       label: favoritesCount > 0 ? `My Box (${favoritesCount})` : 'My Box',

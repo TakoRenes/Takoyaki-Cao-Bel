@@ -150,11 +150,33 @@ export interface BoardNoteCreateInput {
   fontStyle?: BoardNoteFontStyle;
 }
 
+export type SpecialTrayColorTheme =
+  | 'hinoki'
+  | 'walnut'
+  | 'urushi-red'
+  | 'matcha-wood'
+  | 'sakura-wood'
+  | 'ocean-indigo'
+  | 'charcoal-gold'
+  | 'honey-amber';
+
+export interface SpecialTray {
+  id: string;
+  name: string;
+  description?: string;
+  colorTheme: SpecialTrayColorTheme;
+  characterIds: string[];
+  order: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ActiveTab =
   | 'welcome'
   | 'discover'
   | 'fresh'
   | 'ranking'
+  | 'special'
   | 'my-box'
   | 'feedback'
   | 'board'
@@ -166,6 +188,3 @@ export interface SpicyWhitelistItem {
   addedAt: string;
   note?: string;
 }
-
-
-
