@@ -1666,12 +1666,15 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
               <div className="w-8 h-8 rounded-xl bg-[#FFEDD5] border border-[#FDBA74] flex items-center justify-center text-[#EA580C] shrink-0 mt-0.5">
                 <Bell className="w-4 h-4" />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <p className="font-bold text-[#9A3412]">
                   📢 Thông báo từ Cáo Bel:
                 </p>
                 <p className="text-[#432314] font-medium">
-                  Hiện tại Cáo Bel chưa xiết vị Cay tê nhưng trong tương lai chắc chắn Cáo sẽ xiết. Nếu thực khách muốn gửi ảnh trước cho Cáo Bel duyệt thì cứ gửi nhe. Còn hong thì vị Cay tê vẫn đang mở khum bị giới hạn nè
+                  Hiện tại Cáo Bel chưa siết vị Cay tê nhưng trong tương lai chắc chắn Cáo sẽ siết. Nếu thực khách muốn gửi ảnh trước cho Cáo Bel duyệt thì cứ gửi nhe. Còn hong thì vị Cay tê vẫn đang mở khum bị giới hạn nè
+                </p>
+                <p className="text-[#7C2D12] font-medium">
+                  <strong className="font-bold text-[#9A3412]">Lưu ý:</strong> Vấn đề nhận thức đối với Cáo Bel thì từ 16 là có thể tự quản lí được suy nghĩ của mình rồi, thế nên Cáo Bel vẫn duyệt từ 16 tuổi nha, dưới 16 tuổi thì Cáo không duyệt nhế
                 </p>
               </div>
             </div>
