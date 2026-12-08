@@ -460,26 +460,6 @@ async function hydrateFromFirestoreOnStartup(): Promise<void> {
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
     } catch {}
-    try {
-      const wlSnap = await fbGetDocs(fbCollection(serverFirestore, 'spicyWhitelist'));
-      const wlMap = new Map<string, WhitelistItem>();
-      for (const w of db.spicyWhitelist || []) wlMap.set(w.email.toLowerCase().trim(), w);
-      wlSnap.forEach((d) => {
-        const data = d.data();
-        if (data && typeof data.email === 'string') {
-          const key = data.email.toLowerCase().trim();
-          if (!wlMap.has(key)) {
-            wlMap.set(key, {
-              email: key,
-              addedAt: data.addedAt || new Date().toISOString(),
-              note: data.note || undefined,
-            });
-            changed = true;
-          }
-        }
-      });
-      db.spicyWhitelist = Array.from(wlMap.values());
-    } catch {}
     if (changed) saveDatabase(db);
 
     // Also hydrate & bidirectionally sync boardNotes between Firestore and local file
@@ -574,11 +554,6 @@ async function hydrateFromFirestoreOnStartup(): Promise<void> {
       const mergedTrays = Array.from(trayMap.values());
       if (traysChanged || mergedTrays.length > 0) {
         saveSpecialTraysToFile(mergedTrays);
-      }
-      for (const tray of mergedTrays) {
-        if (!cloudTrayIds.has(tray.id)) {
-          void fbSetDoc(fbDoc(serverFirestore, 'specialTrays', tray.id), tray).catch(() => {});
-        }
       }
     } catch {}
   } catch {}
@@ -1016,7 +991,6 @@ async function startServer() {
     db.feedbacks.unshift(newFeedback);
     saveDatabase(db);
 
-    void fbSetDoc(fbDoc(serverFirestore, 'feedbacks', newFeedback.id), newFeedback).catch(() => {});
     res.status(201).json({ feedback: newFeedback });
   });
 
@@ -1094,9 +1068,6 @@ async function startServer() {
     );
     if (changed) {
       saveBoardNotesToFile(merged);
-      for (const note of merged) {
-        void fbSetDoc(fbDoc(serverFirestore, 'boardNotes', note.id), note).catch(() => {});
-      }
     }
     res.json({ notes: merged });
   });
@@ -1149,7 +1120,6 @@ async function startServer() {
     }
     item.heartCount = (item.heartCount || 0) + 1;
     saveBoardNotesToFile(list);
-    void fbSetDoc(fbDoc(serverFirestore, 'boardNotes', item.id), item).catch(() => {});
     res.json({ note: item });
   });
 
@@ -1227,9 +1197,6 @@ async function startServer() {
     });
     if (changed) {
       saveSpecialTraysToFile(merged);
-      for (const tray of merged) {
-        void fbSetDoc(fbDoc(serverFirestore, 'specialTrays', tray.id), tray).catch(() => {});
-      }
     }
     res.json({ trays: merged });
   });
@@ -1281,7 +1248,6 @@ async function startServer() {
       : [...list, tray];
     saveSpecialTraysToFile(nextList);
 
-    void fbSetDoc(fbDoc(serverFirestore, 'specialTrays', tray.id), tray).catch(() => {});
     res.status(201).json({ tray, trays: loadSpecialTraysFromFile() });
   });
 
@@ -1289,7 +1255,6 @@ async function startServer() {
     const { id } = req.params;
     const list = loadSpecialTraysFromFile().filter((t) => t.id !== id);
     saveSpecialTraysToFile(list);
-    void fbDeleteDoc(fbDoc(serverFirestore, 'specialTrays', id)).catch(() => {});
     res.json({ success: true, trays: list });
   });
 
@@ -1533,11 +1498,6 @@ async function startServer() {
     }
     saveDatabase(db);
 
-    const docId = targetEmail.replace(/[^a-z0-9@._-]/g, '_').slice(0, 120);
-    if (docId) {
-      void fbDeleteDoc(fbDoc(serverFirestore, 'spicyWhitelist', docId)).catch(() => {});
-    }
-
     res.json({ success: true, whitelist: db.spicyWhitelist || [] });
   });
 
@@ -1596,15 +1556,17 @@ async function startServer() {
         spicyVerificationEnabled: body.spicyVerificationEnabled !== false,
         updatedAt: new Date().toISOString(),
       };
+      const serialized = JSON.stringify(payload, null, 2);
+      fs.writeFileSync(NOTIFICATION_SETTINGS_FILE, serialized, 'utf-8');
+      const publicDataDir = path.join(__dirname, 'public', 'data');
+      if (!fs.existsSync(publicDataDir)) {
+        fs.mkdirSync(publicDataDir, { recursive: true });
+      }
       fs.writeFileSync(
-        NOTIFICATION_SETTINGS_FILE,
-        JSON.stringify(payload, null, 2),
+        path.join(publicDataDir, 'notification_settings.json'),
+        serialized,
         'utf-8'
       );
-      void fbSetDoc(
-        fbDoc(serverFirestore, 'spicyWhitelist', 'admin_notification_config'),
-        payload
-      ).catch(() => {});
       res.json({ success: true, settings: payload });
     } catch (err) {
       console.error('Failed to save notification_settings.json:', err);

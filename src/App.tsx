@@ -147,25 +147,45 @@ export default function App() {
     return currentUser.email.toLowerCase() === CREATOR_ADMIN_EMAIL.toLowerCase();
   }, [currentUser]);
 
-  // VIP Spicy Flavor Access State (Whitelisted accounts or Creator)
-  const [isSpicyAllowed, setIsSpicyAllowed] = useState<boolean>(false);
+  // VIP Spicy Flavor Access State (Whitelisted accounts, Creator, or Open-Access "Thả cảng")
+  const [isSpicyAllowed, setIsSpicyAllowed] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem('takoyaki_admin_notify_settings_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.spicyVerificationEnabled === true) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  });
   const [spicyGateModalChar, setSpicyGateModalChar] = useState<TakoyakiCharacter | null>(null);
 
   // Check spicy access whenever currentUser changes (Web Server + Browser localStorage cache)
   useEffect(() => {
+    if (!isAuthReady) return;
     let isCancelled = false;
     const cleanEmail = currentUser?.email ? currentUser.email.trim().toLowerCase() : '';
     const vipCacheKey = cleanEmail ? `takoyaki_spicy_vip_${cleanEmail}` : '';
 
     if (isCreatorMode && vipCacheKey) {
       setIsSpicyAllowed(true);
-      void fetchNotificationSettingsFromFirestore();
+      void fetchNotificationSettingsFromFirestore().then((settings) => {
+        if (!isCancelled) {
+          setSpicyVerificationEnabled(settings.spicyVerificationEnabled !== false);
+        }
+      });
       try {
         localStorage.setItem(vipCacheKey, 'true');
       } catch {
         // Ignore
       }
-      return;
+      return () => {
+        isCancelled = true;
+      };
     }
 
     // 1. Instant check from browser localStorage cache
@@ -183,7 +203,12 @@ export default function App() {
     async function checkSpicyAccess() {
       let allowed = false;
       const settings = await fetchNotificationSettingsFromFirestore();
-      if (settings.spicyVerificationEnabled === false) {
+      const isOpenForAll = settings.spicyVerificationEnabled !== false;
+      if (!isCancelled) {
+        setSpicyVerificationEnabled(isOpenForAll);
+      }
+      if (isOpenForAll) {
+        // "Thả cảng Vị cay tê" đang BẬT -> mở khóa cho toàn bộ thực khách
         allowed = true;
       } else if (!cleanEmail) {
         allowed = false;
@@ -231,7 +256,8 @@ export default function App() {
         setIsSpicyAllowed(allowed);
         if (vipCacheKey) {
           try {
-            if (allowed && settings.spicyVerificationEnabled !== false) {
+            // Only cache individual VIP status when "Thả cảng" is OFF (so toggling off later won't leave stale VIP cache)
+            if (allowed && !isOpenForAll) {
               localStorage.setItem(vipCacheKey, 'true');
             } else if (!allowed) {
               localStorage.removeItem(vipCacheKey);
@@ -252,7 +278,7 @@ export default function App() {
       isCancelled = true;
       clearInterval(interval);
     };
-  }, [currentUser, isCreatorMode, activeTab]);
+  }, [currentUser, isCreatorMode, activeTab, isAuthReady]);
 
   // Listen to Firebase Auth state changes
   useEffect(() => {
@@ -1148,10 +1174,21 @@ export default function App() {
   const handlePlayCharacter = async (char: TakoyakiCharacter) => {
     if (!char.playUrl) return;
 
-    // Spicy Flavor VIP Gate: Creator or Whitelisted VIP only
+    // Spicy Flavor VIP Gate: bypassed when Creator, VIP Whitelisted, OR "Thả cảng Vị cay tê" is ON
     if (char.is_spicy && !isCreatorMode && !isSpicyAllowed) {
-      setSpicyGateModalChar(char);
-      return;
+      try {
+        const latestSettings = await fetchNotificationSettingsFromFirestore();
+        if (latestSettings.spicyVerificationEnabled !== false) {
+          setSpicyVerificationEnabled(true);
+          setIsSpicyAllowed(true);
+        } else {
+          setSpicyGateModalChar(char);
+          return;
+        }
+      } catch {
+        setSpicyGateModalChar(char);
+        return;
+      }
     }
 
     // 1. Open the retrieval link in a new tab
@@ -1841,6 +1878,12 @@ export default function App() {
             onLoginWithGoogle={handleGoogleLogin}
             isSigningIn={isSigningIn}
             onSpicyAccessGranted={() => setIsSpicyAllowed(true)}
+            onSpicyVerificationModeChange={(isOpenForAll) => {
+              setSpicyVerificationEnabled(isOpenForAll);
+              if (isOpenForAll) {
+                setIsSpicyAllowed(true);
+              }
+            }}
             onPendingCountChange={setPendingVerificationsCount}
           />
         )}

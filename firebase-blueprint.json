@@ -5,6 +5,11 @@
       "description": "A takoyaki roleplay character created by the stall master.",
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "name": {
           "type": "string",
           "maxLength": 100
@@ -23,23 +28,27 @@
         },
         "shortDescription": {
           "type": "string",
-          "maxLength": 300
+          "maxLength": 500
         },
         "plot": {
           "type": "string",
-          "maxLength": 5000
+          "maxLength": 30000
         },
         "personality": {
           "type": "string",
-          "maxLength": 2000
+          "maxLength": 10000
         },
         "scenario": {
           "type": "string",
-          "maxLength": 3000
+          "maxLength": 10000
+        },
+        "openingScene": {
+          "type": "string",
+          "maxLength": 20000
         },
         "setting": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 2000
         },
         "relationship": {
           "type": "string",
@@ -62,9 +71,15 @@
         },
         "playUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 2000
         },
         "is_spicy": {
+          "type": "boolean"
+        },
+        "allowsMale": {
+          "type": "boolean"
+        },
+        "allowsFemale": {
           "type": "boolean"
         },
         "playCount": {
@@ -80,6 +95,10 @@
           "type": "string",
           "enum": ["draft", "published"]
         },
+        "imagePosition": {
+          "type": "string",
+          "maxLength": 40
+        },
         "createdAt": {
           "type": "string",
           "maxLength": 50
@@ -93,7 +112,7 @@
     },
     "UserBoxItem": {
       "title": "UserBoxItem",
-      "description": "A favorited takoyaki character stored privately in a user's personal takeaway box.",
+      "description": "A favorited takoyaki character or loyalty stats document stored privately in a user's personal takeaway box.",
       "type": "object",
       "properties": {
         "userId": {
@@ -109,9 +128,38 @@
         "createdAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "playCount": {
+          "type": "number"
+        },
+        "visitDaysCount": {
+          "type": "number"
+        },
+        "currentStreak": {
+          "type": "number"
+        },
+        "bestStreak": {
+          "type": "number"
+        },
+        "lastVisitDate": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "visitHistory": {
+          "type": "array"
+        },
+        "manualCheckInVersion": {
+          "type": "number"
+        },
+        "boxOrder": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 50
         }
       },
-      "required": ["userId", "characterId", "createdAt"]
+      "required": ["userId"]
     },
     "Feedback": {
       "title": "Feedback",
@@ -120,7 +168,8 @@
       "properties": {
         "id": {
           "type": "string",
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "authorName": {
           "type": "string",
@@ -134,9 +183,7 @@
           "type": "boolean"
         },
         "rating": {
-          "type": "number",
-          "minimum": 1,
-          "maximum": 5
+          "type": "number"
         },
         "comment": {
           "type": "string",
@@ -162,7 +209,8 @@
       "properties": {
         "id": {
           "type": "string",
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "recipient": {
           "type": "string",
@@ -204,7 +252,8 @@
       "properties": {
         "id": {
           "type": "string",
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "name": {
           "type": "string",
@@ -234,6 +283,101 @@
         }
       },
       "required": ["name", "colorTheme", "characterIds", "createdAt", "updatedAt"]
+    },
+    "SpicyWhitelistEntry": {
+      "title": "SpicyWhitelistEntry",
+      "description": "VIP Spicy access whitelist entry or admin notification config stored under spicyWhitelist.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "addedAt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "emailEnabled": {
+          "type": "boolean"
+        },
+        "discordWebhookUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "spicyVerificationEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 50
+        }
+      }
+    },
+    "AgeVerificationRequest": {
+      "title": "AgeVerificationRequest",
+      "description": "Customer 16+/18+ photo age verification submission reviewed by the Creator Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "userPhoto": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "documentImage": {
+          "type": "string",
+          "maxLength": 900000
+        },
+        "documentName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "verified", "rejected"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "submittedAt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "reviewedAt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": ["id", "userId", "userEmail", "status", "submittedAt"]
     }
   },
   "firestore": {
@@ -247,7 +391,7 @@
       "schema": {
         "$ref": "#/entities/UserBoxItem"
       },
-      "description": "Stores each authenticated user's private favorited characters in their personal Takoyaki Box."
+      "description": "Stores each authenticated user's private favorited characters and loyalty stats in their personal Takoyaki Box."
     },
     "/feedbacks/{feedbackId}": {
       "schema": {
@@ -266,6 +410,18 @@
         "$ref": "#/entities/SpecialTray"
       },
       "description": "Stores curated wooden takoyaki collection trays created by the admin for all users server-wide."
+    },
+    "/spicyWhitelist/{emailId}": {
+      "schema": {
+        "$ref": "#/entities/SpicyWhitelistEntry"
+      },
+      "description": "Stores approved Spicy VIP emails and the admin notification config document."
+    },
+    "/verifications/{verificationId}": {
+      "schema": {
+        "$ref": "#/entities/AgeVerificationRequest"
+      },
+      "description": "Stores age verification photo submissions accessible only to the owner customer and Creator Admin."
     }
   }
 }

@@ -105,6 +105,7 @@ interface UserProfilePageProps {
   onLoginWithGoogle: () => void;
   isSigningIn: boolean;
   onSpicyAccessGranted?: () => void;
+  onSpicyVerificationModeChange?: (isOpenForAll: boolean) => void;
   onPendingCountChange?: (count: number) => void;
 }
 
@@ -119,6 +120,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   onLoginWithGoogle,
   isSigningIn,
   onSpicyAccessGranted,
+  onSpicyVerificationModeChange,
   onPendingCountChange,
 }) => {
   // Strict owner check: ONLY true when logged in as hoangyendo1212@gmail.com
@@ -600,7 +602,28 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
         discordWebhookUrl: discordWebhookUrl.trim(),
         spicyVerificationEnabled,
       });
-      showNotification('✓ Đã lưu cài đặt nhận thông báo Discord duyệt ảnh 18+!');
+      onSpicyVerificationModeChange?.(spicyVerificationEnabled);
+      showNotification('✓ Đã lưu cài đặt nhận thông báo Discord & trạng thái Vị cay tê!');
+    } finally {
+      setIsSavingNotify(false);
+    }
+  };
+
+  const handleToggleSpicyOpenAccess = async (nextOpenForAll: boolean) => {
+    setSpicyVerificationEnabled(nextOpenForAll);
+    onSpicyVerificationModeChange?.(nextOpenForAll);
+    setIsSavingNotify(true);
+    try {
+      await saveNotificationSettingsToFirestore({
+        emailEnabled: false,
+        discordWebhookUrl: discordWebhookUrl.trim(),
+        spicyVerificationEnabled: nextOpenForAll,
+      });
+      showNotification(
+        nextOpenForAll
+          ? '✓ Đã BẬT Thả cảng Vị cay tê — toàn bộ thực khách được mở khóa tự do!'
+          : '✓ Đã TẮT Thả cảng — thực khách cần được duyệt ảnh mới mở khóa Vị cay tê!'
+      );
     } finally {
       setIsSavingNotify(false);
     }
@@ -1212,7 +1235,6 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   const isUserVerifiedOrAllowed =
     isStrictOwner ||
     isIndividuallyWhitelisted ||
-    (spicyVerificationEnabled && isSpicyAllowed) ||
     userVerification?.status === 'verified';
 
   // If not logged in, prompt user to sign in
@@ -1676,6 +1698,11 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                 <p className="text-[#7C2D12] font-medium">
                   <strong className="font-bold text-[#9A3412]">Lưu ý:</strong> Vấn đề nhận thức đối với Cáo Bel thì từ 16 là có thể tự quản lí được suy nghĩ của mình rồi, thế nên Cáo Bel vẫn duyệt từ 16 tuổi nha, dưới 16 tuổi thì Cáo không duyệt nhế
                 </p>
+                {(spicyVerificationEnabled || isSpicyAllowed) && !isUserVerifiedOrAllowed && (
+                  <p className="text-[11px] sm:text-xs font-bold text-[#15803D] pt-0.5">
+                    🟢 Trạng thái hiện tại: Vị Cay Tê đang được mở tự do (Thả cảng), bạn có thể chơi ngay hoặc gửi ảnh duyệt trước bên dưới.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1995,7 +2022,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                     <input
                       type="checkbox"
                       checked={spicyVerificationEnabled}
-                      onChange={(e) => setSpicyVerificationEnabled(e.target.checked)}
+                      onChange={(e) => handleToggleSpicyOpenAccess(e.target.checked)}
                       className="w-4 h-4 accent-[#E57C29] rounded cursor-pointer shrink-0"
                     />
                   </label>

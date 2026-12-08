@@ -9,14 +9,31 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isCreatorAdmin() {
+    function isVerifiedSignedIn() {
       return isSignedIn() &&
-        (request.auth.token.email == "hoangyendo1212@gmail.com" ||
-         request.auth.token.email.matches('(?i)^hoangyendo1212@gmail\\.com$'));
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isCreatorAdmin() {
+      return isVerifiedSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.matches('(?i)^hoangyendo1212@gmail\\.com$');
     }
 
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128;
+      return id is string &&
+        id.size() > 0 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string &&
+        id.size() > 0 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9@._\\-]+$');
     }
 
     function incoming() {
@@ -27,108 +44,263 @@ service cloud.firestore {
       return resource.data;
     }
 
-    match /test/{docId} {
-      allow get: if true;
+    function isValidCharacter(data) {
+      return data.keys().hasAll(['name', 'status', 'is_spicy']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'artwork', 'avatar', 'coverImage', 'shortDescription',
+          'plot', 'personality', 'scenario', 'openingScene', 'setting',
+          'relationship', 'genre', 'tags', 'contentWarning', 'creator',
+          'playUrl', 'is_spicy', 'allowsMale', 'allowsFemale',
+          'playCount', 'viewCount', 'favoriteCount',
+          'createdAt', 'updatedAt', 'status', 'imagePosition'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        data.status in ['draft', 'published'] &&
+        data.is_spicy is bool &&
+        (!('artwork' in data) || (data.artwork is string && data.artwork.size() <= 900000)) &&
+        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 900000)) &&
+        (!('coverImage' in data) || (data.coverImage is string && data.coverImage.size() <= 900000)) &&
+        (!('shortDescription' in data) || (data.shortDescription is string && data.shortDescription.size() <= 500)) &&
+        (!('plot' in data) || (data.plot is string && data.plot.size() <= 30000)) &&
+        (!('personality' in data) || (data.personality is string && data.personality.size() <= 10000)) &&
+        (!('scenario' in data) || (data.scenario is string && data.scenario.size() <= 10000)) &&
+        (!('openingScene' in data) || (data.openingScene is string && data.openingScene.size() <= 20000)) &&
+        (!('setting' in data) || (data.setting is string && data.setting.size() <= 2000)) &&
+        (!('relationship' in data) || (data.relationship is string && data.relationship.size() <= 500)) &&
+        (!('genre' in data) || (data.genre is string && data.genre.size() <= 60)) &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 30)) &&
+        (!('contentWarning' in data) || (data.contentWarning is string && data.contentWarning.size() <= 500)) &&
+        (!('creator' in data) || (data.creator is string && data.creator.size() <= 80)) &&
+        (!('playUrl' in data) || (data.playUrl is string && data.playUrl.size() <= 2000)) &&
+        (!('allowsMale' in data) || data.allowsMale is bool) &&
+        (!('allowsFemale' in data) || data.allowsFemale is bool) &&
+        (!('playCount' in data) || (data.playCount is number && data.playCount >= 0)) &&
+        (!('viewCount' in data) || (data.viewCount is number && data.viewCount >= 0)) &&
+        (!('favoriteCount' in data) || (data.favoriteCount is number && data.favoriteCount >= 0)) &&
+        (!('imagePosition' in data) || (data.imagePosition is string && data.imagePosition.size() <= 40)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 50)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50));
     }
 
-    match /characters/{characterId} {
-      allow get, list: if true;
-      allow create, delete: if isValidId(characterId) && isCreatorAdmin();
-      allow update: if isValidId(characterId) && (
-        isCreatorAdmin() ||
-        incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'playCount', 'favoriteCount', 'updatedAt'])
+    function isValidUserBoxItem(data, userId, characterId) {
+      return (
+        characterId == "user_loyalty_stats" &&
+        data.keys().hasAll(['userId']) &&
+        data.keys().hasOnly([
+          'userId', 'playCount', 'visitDaysCount', 'currentStreak', 'bestStreak',
+          'lastVisitDate', 'visitHistory', 'manualCheckInVersion', 'boxOrder', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        (!('playCount' in data) || (data.playCount is number && data.playCount >= 0)) &&
+        (!('visitDaysCount' in data) || (data.visitDaysCount is number && data.visitDaysCount >= 0)) &&
+        (!('currentStreak' in data) || (data.currentStreak is number && data.currentStreak >= 0)) &&
+        (!('bestStreak' in data) || (data.bestStreak is number && data.bestStreak >= 0)) &&
+        (!('lastVisitDate' in data) || (data.lastVisitDate is string && data.lastVisitDate.size() <= 30)) &&
+        (!('visitHistory' in data) || (data.visitHistory is list && data.visitHistory.size() <= 31)) &&
+        (!('manualCheckInVersion' in data) || data.manualCheckInVersion is number) &&
+        (!('boxOrder' in data) || (data.boxOrder is list && data.boxOrder.size() <= 200)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50))
+      ) || (
+        characterId != "user_loyalty_stats" &&
+        data.keys().hasAll(['userId', 'characterId', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'characterId', 'createdAt']) &&
+        data.userId is string && data.userId == userId &&
+        data.characterId is string && data.characterId == characterId
       );
-    }
-
-    match /users/{userId}/box/{characterId} {
-      allow get, list: if isSignedIn() && request.auth.uid == userId;
-      allow create, update, delete: if isSignedIn() && request.auth.uid == userId;
     }
 
     function isValidFeedback(data) {
       return data.keys().hasAll(['authorName', 'rating', 'isAnonymous', 'createdAt']) &&
-        data.authorName is string &&
-        data.authorName.size() <= 100 &&
-        data.rating is number &&
-        data.rating >= 1 &&
-        data.rating <= 5 &&
+        data.keys().hasOnly([
+          'id', 'authorName', 'authorAvatar', 'isAnonymous', 'rating',
+          'comment', 'photos', 'helpfulCount', 'createdAt'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+        data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 100 &&
+        (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 900000)) &&
         data.isAnonymous is bool &&
-        data.createdAt is string;
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        (!('comment' in data) || (data.comment is string && data.comment.size() <= 5000)) &&
+        (!('photos' in data) || (data.photos is list && data.photos.size() <= 6)) &&
+        (!('helpfulCount' in data) || (data.helpfulCount is number && data.helpfulCount >= 0)) &&
+        data.createdAt is string && data.createdAt.size() <= 50;
     }
 
-    match /feedbacks/{feedbackId} {
-      allow get, list: if true;
-      allow create: if isValidId(feedbackId) && isValidFeedback(incoming());
-      allow update: if isValidId(feedbackId) && (
-        isCreatorAdmin() ||
-        incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount']) ||
-        isValidFeedback(incoming())
+    function isValidSpicyWhitelist(data, emailId) {
+      return (
+        emailId == "admin_notification_config" &&
+        data.keys().hasAll(['emailEnabled', 'discordWebhookUrl', 'spicyVerificationEnabled']) &&
+        data.keys().hasOnly(['emailEnabled', 'discordWebhookUrl', 'spicyVerificationEnabled', 'updatedAt']) &&
+        data.emailEnabled is bool &&
+        data.discordWebhookUrl is string && data.discordWebhookUrl.size() <= 500 &&
+        data.spicyVerificationEnabled is bool &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50))
+      ) || (
+        emailId != "admin_notification_config" &&
+        data.keys().hasAll(['email', 'addedAt']) &&
+        data.keys().hasOnly(['email', 'addedAt', 'note']) &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
+        data.addedAt is string && data.addedAt.size() <= 50 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500))
       );
-      allow delete: if isValidId(feedbackId) && isCreatorAdmin();
     }
 
-    match /spicyWhitelist/{emailId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(emailId) && (
-        isCreatorAdmin() ||
-        (emailId == "admin_notification_config" &&
-         incoming().keys().hasOnly(['emailEnabled', 'discordWebhookUrl', 'spicyVerificationEnabled', 'updatedAt']) &&
-         incoming().discordWebhookUrl is string &&
-         incoming().discordWebhookUrl.size() <= 500)
-      );
-      allow delete: if isValidId(emailId) && isCreatorAdmin();
-    }
-
-    match /verifications/{verificationId} {
-      allow get: if isCreatorAdmin() || (isSignedIn() && verificationId == "verify_" + request.auth.uid);
-      allow list: if isCreatorAdmin();
-      allow create, update: if isValidId(verificationId) && (
-        isCreatorAdmin() ||
-        (isSignedIn() && verificationId == "verify_" + request.auth.uid && incoming().status == "pending")
-      );
-      allow delete: if isValidId(verificationId) && isCreatorAdmin();
+    function isValidVerification(data) {
+      return data.keys().hasAll(['id', 'userId', 'userEmail', 'status', 'submittedAt']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'userName', 'userPhoto',
+          'documentImage', 'documentName', 'note', 'status',
+          'rejectionReason', 'submittedAt', 'reviewedAt', 'reviewedBy'
+        ]) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.userEmail is string && data.userEmail.size() > 0 && data.userEmail.size() <= 200 &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+        (!('userPhoto' in data) || (data.userPhoto is string && data.userPhoto.size() <= 2000)) &&
+        (!('documentImage' in data) || (data.documentImage is string && data.documentImage.size() <= 900000)) &&
+        (!('documentName' in data) || (data.documentName is string && data.documentName.size() <= 200)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 1000)) &&
+        data.status in ['pending', 'verified', 'rejected'] &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 1000)) &&
+        data.submittedAt is string && data.submittedAt.size() <= 50 &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 50)) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 120));
     }
 
     function isValidBoardNote(data) {
       return data.keys().hasAll(['content', 'paperStyle', 'createdAt']) &&
-        data.content is string &&
-        data.content.size() > 0 &&
-        data.content.size() <= 2000 &&
-        data.paperStyle is string &&
-        data.paperStyle.size() <= 30 &&
-        data.createdAt is string &&
-        data.createdAt.size() <= 50;
-    }
-
-    match /boardNotes/{noteId} {
-      allow get, list: if true;
-      allow create: if isValidId(noteId) && isValidBoardNote(incoming());
-      allow update: if isValidId(noteId) && (
-        isCreatorAdmin() ||
-        incoming().diff(existing()).affectedKeys().hasOnly(['heartCount']) ||
-        isValidBoardNote(incoming())
-      );
-      allow delete: if isValidId(noteId) && isCreatorAdmin();
+        data.keys().hasOnly([
+          'id', 'recipient', 'content', 'paperStyle', 'pinStyle',
+          'fontStyle', 'rotation', 'heartCount', 'createdAt'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+        (!('recipient' in data) || (data.recipient is string && data.recipient.size() <= 120)) &&
+        data.content is string && data.content.size() > 0 && data.content.size() <= 2000 &&
+        data.paperStyle is string && data.paperStyle.size() > 0 && data.paperStyle.size() <= 30 &&
+        (!('pinStyle' in data) || (data.pinStyle is string && data.pinStyle.size() <= 30)) &&
+        (!('fontStyle' in data) || (data.fontStyle is string && data.fontStyle.size() <= 30)) &&
+        (!('rotation' in data) || data.rotation is number) &&
+        (!('heartCount' in data) || (data.heartCount is number && data.heartCount >= 0)) &&
+        data.createdAt is string && data.createdAt.size() <= 50;
     }
 
     function isValidSpecialTray(data) {
       return data.keys().hasAll(['name', 'colorTheme', 'characterIds', 'createdAt', 'updatedAt']) &&
-        data.name is string &&
-        data.name.size() > 0 &&
-        data.name.size() <= 160 &&
-        data.colorTheme is string &&
-        data.colorTheme.size() <= 40 &&
-        data.characterIds is list &&
-        data.characterIds.size() <= 200 &&
-        data.createdAt is string &&
-        data.createdAt.size() <= 50 &&
-        data.updatedAt is string &&
-        data.updatedAt.size() <= 50;
+        data.keys().hasOnly([
+          'id', 'name', 'description', 'colorTheme', 'characterIds',
+          'order', 'createdAt', 'updatedAt'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 160 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        data.colorTheme is string && data.colorTheme.size() > 0 && data.colorTheme.size() <= 40 &&
+        data.characterIds is list && data.characterIds.size() <= 200 &&
+        (!('order' in data) || data.order is number) &&
+        data.createdAt is string && data.createdAt.size() <= 50 &&
+        data.updatedAt is string && data.updatedAt.size() <= 50;
+    }
+
+    match /test/{docId} {
+      allow get: if isValidId(docId);
+    }
+
+    match /characters/{characterId} {
+      allow get: if isValidId(characterId) && (resource == null || existing().status == 'published' || isCreatorAdmin());
+      allow list: if existing().status == 'published' || isCreatorAdmin();
+      allow create: if isValidId(characterId) && isCreatorAdmin() && isValidCharacter(incoming());
+      allow update: if isValidId(characterId) &&
+        resource != null &&
+        isValidCharacter(incoming()) && (
+          isCreatorAdmin() ||
+          (isVerifiedSignedIn() &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'playCount', 'favoriteCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(characterId) && isCreatorAdmin();
+    }
+
+    match /users/{userId}/box/{characterId} {
+      allow get: if isValidId(userId) && isValidId(characterId) && isSignedIn() && request.auth.uid == userId;
+      allow list: if isValidId(userId) && isSignedIn() && request.auth.uid == userId;
+      allow create, update: if isValidId(userId) &&
+        isValidId(characterId) &&
+        isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidUserBoxItem(incoming(), userId, characterId);
+      allow delete: if isValidId(userId) && isValidId(characterId) && isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /feedbacks/{feedbackId} {
+      allow get: if isValidId(feedbackId);
+      allow list: if true;
+      allow create: if isValidId(feedbackId) && isValidFeedback(incoming());
+      allow update: if isValidId(feedbackId) &&
+        resource != null &&
+        isValidFeedback(incoming()) && (
+          isCreatorAdmin() ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount']) &&
+           incoming().helpfulCount is number &&
+           incoming().helpfulCount >= existing().helpfulCount &&
+           incoming().helpfulCount <= existing().helpfulCount + 1)
+        );
+      allow delete: if isValidId(feedbackId) && isCreatorAdmin();
+    }
+
+    match /spicyWhitelist/{emailId} {
+      allow get: if isValidEmailDocId(emailId) && (
+        emailId == "admin_notification_config" ||
+        isCreatorAdmin() ||
+        (isVerifiedSignedIn() &&
+         'email' in request.auth.token &&
+         request.auth.token.email is string &&
+         emailId == request.auth.token.email.lower())
+      );
+      allow list: if isCreatorAdmin();
+      allow create, update: if isValidEmailDocId(emailId) &&
+        isCreatorAdmin() &&
+        isValidSpicyWhitelist(incoming(), emailId);
+      allow delete: if isValidEmailDocId(emailId) && isCreatorAdmin();
+    }
+
+    match /verifications/{verificationId} {
+      allow get: if isValidId(verificationId) && (
+        isCreatorAdmin() ||
+        (isVerifiedSignedIn() && verificationId == "verify_" + request.auth.uid)
+      );
+      allow list: if isCreatorAdmin();
+      allow create, update: if isValidId(verificationId) &&
+        isValidVerification(incoming()) && (
+          isCreatorAdmin() ||
+          (isVerifiedSignedIn() &&
+           verificationId == "verify_" + request.auth.uid &&
+           incoming().userId == request.auth.uid &&
+           incoming().status == "pending")
+        );
+      allow delete: if isValidId(verificationId) && isCreatorAdmin();
+    }
+
+    match /boardNotes/{noteId} {
+      allow get: if isValidId(noteId);
+      allow list: if true;
+      allow create: if isValidId(noteId) && isValidBoardNote(incoming());
+      allow update: if isValidId(noteId) &&
+        resource != null &&
+        isValidBoardNote(incoming()) && (
+          isCreatorAdmin() ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['heartCount']) &&
+           incoming().heartCount is number &&
+           incoming().heartCount >= existing().heartCount &&
+           incoming().heartCount <= existing().heartCount + 1)
+        );
+      allow delete: if isValidId(noteId) && isCreatorAdmin();
     }
 
     match /specialTrays/{trayId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(trayId) && (isCreatorAdmin() || isValidSpecialTray(incoming()));
+      allow get: if isValidId(trayId);
+      allow list: if true;
+      allow create, update: if isValidId(trayId) &&
+        isCreatorAdmin() &&
+        isValidSpecialTray(incoming());
       allow delete: if isValidId(trayId) && isCreatorAdmin();
     }
   }

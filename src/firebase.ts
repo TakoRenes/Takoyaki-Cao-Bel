@@ -14,6 +14,7 @@ import {
   getFirestore,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   collection,
   query,
@@ -109,6 +110,39 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+function isPermissionDeniedError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  return (
+    code === 'permission-denied' ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('Missing or insufficient permissions')
+  );
+}
+
+export function isCurrentUserCreator(): boolean {
+  const user = auth.currentUser;
+  if (!user || !user.email || !user.emailVerified) return false;
+  return user.email.trim().toLowerCase() === CREATOR_ADMIN_EMAIL.toLowerCase();
+}
+
+async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  void testConnection();
 }
 
 let inFlightSignIn: Promise<unknown> | null = null;
@@ -266,7 +300,8 @@ export async function syncUserDailyVisitAndStats(
   const yesterday = getYesterdayDateString();
   let stats = loadLocalUserLoyaltyStats(uid);
 
-  if (uid) {
+  if (uid && auth.currentUser?.uid === uid) {
+    const statsPath = `users/${uid.slice(0, 128)}/box/${USER_STATS_DOC_ID}`;
     try {
       const snap = await getDoc(doc(db, 'users', uid.slice(0, 128), 'box', USER_STATS_DOC_ID));
       if (snap.exists()) {
@@ -331,8 +366,10 @@ export async function syncUserDailyVisitAndStats(
           );
         }
       }
-    } catch {
-      // Non-blocking if offline
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, statsPath);
+      }
     }
   }
 
@@ -379,18 +416,21 @@ export async function checkInUserDaily(
 
   saveLocalUserLoyaltyStats(uid, updated);
 
-  if (uid) {
+  if (uid && auth.currentUser?.uid === uid) {
+    const safeUid = uid.slice(0, 128);
     try {
       await setDoc(
-        doc(db, 'users', uid.slice(0, 128), 'box', USER_STATS_DOC_ID),
+        doc(db, 'users', safeUid, 'box', USER_STATS_DOC_ID),
         {
           ...updated,
-          userId: uid.slice(0, 128),
+          userId: safeUid,
         },
         { merge: true }
       );
-    } catch {
-      // Non-blocking
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${safeUid}/box/${USER_STATS_DOC_ID}`);
+      }
     }
   }
 
@@ -412,18 +452,21 @@ export async function incrementUserPersonalPlayCount(
   };
   saveLocalUserLoyaltyStats(uid, updated);
 
-  if (uid) {
+  if (uid && auth.currentUser?.uid === uid) {
+    const safeUid = uid.slice(0, 128);
     try {
       await setDoc(
-        doc(db, 'users', uid.slice(0, 128), 'box', USER_STATS_DOC_ID),
+        doc(db, 'users', safeUid, 'box', USER_STATS_DOC_ID),
         {
           ...updated,
-          userId: uid.slice(0, 128),
+          userId: safeUid,
         },
         { merge: true }
       );
-    } catch {
-      // Non-blocking
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${safeUid}/box/${USER_STATS_DOC_ID}`);
+      }
     }
   }
 
@@ -438,6 +481,9 @@ export function subscribeToUserBox(
   uid: string,
   onUpdate: (characterIds: string[]) => void
 ): () => void {
+  if (!uid || auth.currentUser?.uid !== uid) {
+    return () => {};
+  }
   const boxCollection = collection(db, 'users', uid, 'box');
   let isCancelled = false;
   getDocs(boxCollection)
@@ -491,7 +537,8 @@ export async function saveUserBoxOrderInFirestore(
   orderedIds: string[]
 ): Promise<void> {
   const safeUid = uid.slice(0, 128);
-  if (!safeUid) return;
+  if (!safeUid || auth.currentUser?.uid !== safeUid) return;
+  const docPath = `users/${safeUid}/box/${USER_STATS_DOC_ID}`;
   try {
     await setDoc(
       doc(db, 'users', safeUid, 'box', USER_STATS_DOC_ID),
@@ -503,6 +550,9 @@ export async function saveUserBoxOrderInFirestore(
       { merge: true }
     );
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Failed to save box order in Firestore:', error);
   }
 }
@@ -513,9 +563,10 @@ export async function saveUserBoxOrderInFirestore(
 export async function addCharacterToUserBox(uid: string, characterId: string): Promise<void> {
   const safeUid = uid.slice(0, 128);
   const safeCharId = characterId.slice(0, 128);
-  if (!safeUid || !safeCharId) {
+  if (!safeUid || !safeCharId || auth.currentUser?.uid !== safeUid) {
     return;
   }
+  const docPath = `users/${safeUid}/box/${safeCharId}`;
   try {
     await setDoc(doc(db, 'users', safeUid, 'box', safeCharId), {
       userId: safeUid,
@@ -523,6 +574,9 @@ export async function addCharacterToUserBox(uid: string, characterId: string): P
       createdAt: serverTimestamp(),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Failed to save to user box in Firestore:', error);
   }
 }
@@ -533,12 +587,16 @@ export async function addCharacterToUserBox(uid: string, characterId: string): P
 export async function removeCharacterFromUserBox(uid: string, characterId: string): Promise<void> {
   const safeUid = uid.slice(0, 128);
   const safeCharId = characterId.slice(0, 128);
-  if (!safeUid || !safeCharId) {
+  if (!safeUid || !safeCharId || auth.currentUser?.uid !== safeUid) {
     return;
   }
+  const docPath = `users/${safeUid}/box/${safeCharId}`;
   try {
     await deleteDoc(doc(db, 'users', safeUid, 'box', safeCharId));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
     console.warn('Failed to delete from user box in Firestore:', error);
   }
 }
@@ -616,43 +674,48 @@ export function subscribeToCharacters(
  * Deduplicates avatar and coverImage when identical to artwork, reducing Firestore document size by ~66%.
  */
 export async function saveCharacterToFirestore(char: TakoyakiCharacter): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = char.id.slice(0, 128);
+  const docPath = `characters/${safeId}`;
   try {
-    const artwork = char.artwork || '';
-    const avatar = char.avatar && char.avatar !== artwork ? char.avatar : '';
-    const coverImage = char.coverImage && char.coverImage !== artwork ? char.coverImage : '';
+    const artwork = (char.artwork || '').slice(0, 900000);
+    const avatar = char.avatar && char.avatar !== artwork ? char.avatar.slice(0, 900000) : '';
+    const coverImage = char.coverImage && char.coverImage !== artwork ? char.coverImage.slice(0, 900000) : '';
 
     const payload: Record<string, unknown> = {
       id: safeId,
-      name: char.name || '',
+      name: (char.name || '').trim().slice(0, 100),
       artwork,
       avatar,
       coverImage,
-      shortDescription: char.shortDescription || '',
-      plot: char.plot || '',
-      personality: char.personality || '',
-      scenario: char.scenario || '',
-      openingScene: char.openingScene || '',
-      setting: char.setting || '',
-      relationship: char.relationship || '',
-      genre: char.genre || 'Slice of Life',
-      tags: Array.isArray(char.tags) ? char.tags : [],
-      contentWarning: char.contentWarning || '',
-      creator: char.creator || 'Cáo Bel',
-      playUrl: char.playUrl || '',
+      shortDescription: (char.shortDescription || '').slice(0, 500),
+      plot: (char.plot || '').slice(0, 30000),
+      personality: (char.personality || '').slice(0, 10000),
+      scenario: (char.scenario || '').slice(0, 10000),
+      openingScene: (char.openingScene || '').slice(0, 20000),
+      setting: (char.setting || '').slice(0, 2000),
+      relationship: (char.relationship || '').slice(0, 500),
+      genre: (char.genre || 'Slice of Life').slice(0, 60),
+      tags: Array.isArray(char.tags) ? char.tags.slice(0, 30) : [],
+      contentWarning: (char.contentWarning || '').slice(0, 500),
+      creator: (char.creator || 'Cáo Bel').slice(0, 80),
+      playUrl: (char.playUrl || '').slice(0, 2000),
       is_spicy: Boolean(char.is_spicy),
       allowsMale: Boolean(char.allowsMale),
       allowsFemale: Boolean(char.allowsFemale),
-      playCount: Number(char.playCount) || 0,
-      viewCount: Number(char.viewCount) || 0,
-      favoriteCount: Number(char.favoriteCount) || 0,
-      createdAt: char.createdAt || new Date().toISOString(),
+      playCount: Math.max(0, Number(char.playCount) || 0),
+      viewCount: Math.max(0, Number(char.viewCount) || 0),
+      favoriteCount: Math.max(0, Number(char.favoriteCount) || 0),
+      createdAt: (char.createdAt || new Date().toISOString()).slice(0, 50),
       updatedAt: new Date().toISOString(),
       status: char.status === 'draft' ? 'draft' : 'published',
-      imagePosition: char.imagePosition || 'center',
+      imagePosition: (char.imagePosition || 'center').slice(0, 40),
     };
     await setDoc(doc(db, 'characters', safeId), payload);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Firestore save notice (character safely persisted to server DB):', error);
   }
 }
@@ -661,10 +724,15 @@ export async function saveCharacterToFirestore(char: TakoyakiCharacter): Promise
  * Delete a character from Firestore.
  */
 export async function deleteCharacterFromFirestore(characterId: string): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = characterId.slice(0, 128);
+  const docPath = `characters/${safeId}`;
   try {
     await deleteDoc(doc(db, 'characters', safeId));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
     console.warn('Firestore delete notice (character deleted from server DB):', error);
   }
 }
@@ -676,9 +744,17 @@ export async function incrementCharacterMetric(
   characterId: string,
   metric: 'view' | 'play' | 'favorite' | 'unfavorite'
 ): Promise<void> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
   const safeId = characterId.slice(0, 128);
   const docRef = doc(db, 'characters', safeId);
+  const docPath = `characters/${safeId}`;
   try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return;
+    const data = snap.data();
+    if (!data || typeof data.name !== 'string' || typeof data.status !== 'string') return;
+    if (metric === 'unfavorite' && (Number(data.favoriteCount) || 0) <= 0) return;
+
     let delta = 1;
     let field = 'viewCount';
     if (metric === 'view') {
@@ -700,7 +776,9 @@ export async function incrementCharacterMetric(
       updatedAt: new Date().toISOString(),
     });
   } catch (error) {
-    // Non-blocking
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    }
     console.warn('Failed to update character metric in Firestore:', error);
   }
 }
@@ -753,19 +831,23 @@ export function subscribeToFeedbacks(
  */
 export async function saveFeedbackToFirestore(feedback: FeedbackReview): Promise<void> {
   const safeId = feedback.id.slice(0, 128);
+  const docPath = `feedbacks/${safeId}`;
   try {
     await setDoc(doc(db, 'feedbacks', safeId), {
       id: safeId,
-      authorName: feedback.authorName || 'Thực khách',
-      authorAvatar: feedback.authorAvatar || '',
+      authorName: (feedback.authorName || 'Thực khách').slice(0, 100),
+      authorAvatar: (feedback.authorAvatar || '').slice(0, 900000),
       isAnonymous: Boolean(feedback.isAnonymous),
-      rating: Number(feedback.rating) || 5,
-      comment: feedback.comment || '',
-      photos: Array.isArray(feedback.photos) ? feedback.photos : [],
-      helpfulCount: Number(feedback.helpfulCount) || 0,
-      createdAt: feedback.createdAt || new Date().toISOString(),
+      rating: Math.min(5, Math.max(1, Number(feedback.rating) || 5)),
+      comment: (feedback.comment || '').slice(0, 5000),
+      photos: Array.isArray(feedback.photos) ? feedback.photos.slice(0, 6) : [],
+      helpfulCount: Math.max(0, Number(feedback.helpfulCount) || 0),
+      createdAt: (feedback.createdAt || new Date().toISOString()).slice(0, 50),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Firestore feedback save notice (saved to server DB):', error);
   }
 }
@@ -776,11 +858,17 @@ export async function saveFeedbackToFirestore(feedback: FeedbackReview): Promise
 export async function incrementFeedbackHelpfulInFirestore(feedbackId: string): Promise<void> {
   const safeId = feedbackId.slice(0, 128);
   const docRef = doc(db, 'feedbacks', safeId);
+  const docPath = `feedbacks/${safeId}`;
   try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return;
     await updateDoc(docRef, {
       helpfulCount: increment(1),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    }
     console.warn('Failed to increment feedback helpfulCount in Firestore:', error);
   }
 }
@@ -789,10 +877,15 @@ export async function incrementFeedbackHelpfulInFirestore(feedbackId: string): P
  * Delete a feedback review from Firestore (Creator only).
  */
 export async function deleteFeedbackFromFirestore(feedbackId: string): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = feedbackId.slice(0, 128);
+  const docPath = `feedbacks/${safeId}`;
   try {
     await deleteDoc(doc(db, 'feedbacks', safeId));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
     console.warn('Firestore feedback delete notice:', error);
   }
 }
@@ -806,23 +899,30 @@ function emailToDocId(email: string): string {
 }
 
 export async function saveSpicyEmailToFirestore(item: SpicyWhitelistItem): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const docId = emailToDocId(item.email);
   if (!docId) return;
+  const docPath = `spicyWhitelist/${docId}`;
   try {
     await setDoc(doc(db, 'spicyWhitelist', docId), {
-      email: item.email.trim().toLowerCase(),
-      addedAt: item.addedAt || new Date().toISOString(),
-      note: item.note || '',
+      email: item.email.trim().toLowerCase().slice(0, 200),
+      addedAt: (item.addedAt || new Date().toISOString()).slice(0, 50),
+      note: (item.note || '').slice(0, 500),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Firestore spicyWhitelist save notice (saved to Server & Local):', error);
   }
 }
 
 export async function deleteSpicyEmailFromFirestore(email: string): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const cleanEmail = email.trim().toLowerCase();
   const docId = emailToDocId(cleanEmail);
   if (!docId) return;
+  const docPath = `spicyWhitelist/${docId}`;
   try {
     await deleteDoc(doc(db, 'spicyWhitelist', docId));
     // Also remove any doc in spicyWhitelist whose email field matches cleanEmail
@@ -854,11 +954,15 @@ export async function deleteSpicyEmailFromFirestore(email: string): Promise<void
       await Promise.allSettled(deletePromises);
     }
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
     console.warn('Firestore spicyWhitelist delete notice:', error);
   }
 }
 
 export async function fetchSpicyWhitelistFromFirestore(): Promise<SpicyWhitelistItem[]> {
+  if (!isCurrentUserCreator()) return [];
   try {
     const snap = await getDocs(collection(db, 'spicyWhitelist'));
     const list: SpicyWhitelistItem[] = [];
@@ -880,7 +984,14 @@ export async function fetchSpicyWhitelistFromFirestore(): Promise<SpicyWhitelist
 }
 
 export async function checkSpicyEmailInFirestore(email: string): Promise<boolean> {
-  const docId = emailToDocId(email);
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !user.email) return false;
+  const cleanTarget = email.trim().toLowerCase();
+  const currentUserEmail = user.email.trim().toLowerCase();
+  if (!isCurrentUserCreator() && cleanTarget !== currentUserEmail) {
+    return false;
+  }
+  const docId = emailToDocId(cleanTarget);
   if (!docId) return false;
   try {
     const snap = await getDoc(doc(db, 'spicyWhitelist', docId));
@@ -897,32 +1008,41 @@ export async function checkSpicyEmailInFirestore(email: string): Promise<boolean
 export async function saveVerificationToFirestore(
   record: AgeVerificationRequest
 ): Promise<void> {
-  const safeId = (record.id || `verify_${record.userId}`).slice(0, 128);
+  const user = auth.currentUser;
+  if (!user) return;
+  const isCreator = isCurrentUserCreator();
+  const safeId = (isCreator ? record.id || `verify_${record.userId}` : `verify_${user.uid}`).slice(0, 128);
   if (!safeId) return;
+  if (!isCreator && (!user.emailVerified || record.userId !== user.uid || record.status !== 'pending')) {
+    return;
+  }
+  const docPath = `verifications/${safeId}`;
   try {
     await setDoc(doc(db, 'verifications', safeId), {
       id: safeId,
-      userId: record.userId || '',
-      userEmail: (record.userEmail || '').trim().toLowerCase(),
-      userName: record.userName || record.userEmail || 'Thực khách',
-      userPhoto: record.userPhoto || '',
-      documentImage: record.documentImage || '',
-      documentName: record.documentName || '',
-      note: record.note || '',
-      status: record.status || 'pending',
-      rejectionReason: record.rejectionReason || '',
-      submittedAt: record.submittedAt || new Date().toISOString(),
-      reviewedAt: record.reviewedAt || '',
-      reviewedBy: record.reviewedBy || '',
+      userId: (isCreator ? record.userId : user.uid).slice(0, 128),
+      userEmail: (record.userEmail || user.email || '').trim().toLowerCase().slice(0, 200),
+      userName: (record.userName || record.userEmail || 'Thực khách').slice(0, 120),
+      userPhoto: (record.userPhoto || '').slice(0, 2000),
+      documentImage: (record.documentImage || '').slice(0, 900000),
+      documentName: (record.documentName || '').slice(0, 200),
+      note: (record.note || '').slice(0, 1000),
+      status: isCreator ? record.status || 'pending' : 'pending',
+      rejectionReason: (record.rejectionReason || '').slice(0, 1000),
+      submittedAt: (record.submittedAt || new Date().toISOString()).slice(0, 50),
+      reviewedAt: (record.reviewedAt || '').slice(0, 50),
+      reviewedBy: (record.reviewedBy || '').slice(0, 120),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Firestore verification save notice:', error);
   }
 }
 
 export async function fetchVerificationsFromFirestore(): Promise<AgeVerificationRequest[]> {
-  const currentEmail = auth.currentUser?.email?.trim().toLowerCase();
-  if (currentEmail !== CREATOR_ADMIN_EMAIL.toLowerCase()) {
+  if (!isCurrentUserCreator()) {
     return [];
   }
   try {
@@ -965,7 +1085,11 @@ export async function fetchUserVerificationFromFirestore(
   userId: string,
   userEmail?: string
 ): Promise<AgeVerificationRequest | null> {
-  if (!userId) return null;
+  const user = auth.currentUser;
+  if (!userId || !user) return null;
+  if (!isCurrentUserCreator() && (!user.emailVerified || user.uid !== userId)) {
+    return null;
+  }
   try {
     const directId = `verify_${userId}`.slice(0, 128);
     const directSnap = await getDoc(doc(db, 'verifications', directId));
@@ -1007,26 +1131,39 @@ export async function updateVerificationStatusInFirestore(
   rejectionReason?: string,
   reviewedBy?: string
 ): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = id.slice(0, 128);
   if (!safeId) return;
+  const docRef = doc(db, 'verifications', safeId);
+  const docPath = `verifications/${safeId}`;
   try {
-    await updateDoc(doc(db, 'verifications', safeId), {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return;
+    await updateDoc(docRef, {
       status,
-      rejectionReason: status === 'rejected' ? rejectionReason || '' : '',
+      rejectionReason: status === 'rejected' ? (rejectionReason || '').slice(0, 1000) : '',
       reviewedAt: new Date().toISOString(),
-      reviewedBy: reviewedBy || 'Cáo Bel (CRT)',
+      reviewedBy: (reviewedBy || 'Cáo Bel (CRT)').slice(0, 120),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    }
     console.warn('Firestore verification status update notice:', error);
   }
 }
 
 export async function deleteVerificationFromFirestore(id: string): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = id.slice(0, 128);
   if (!safeId) return;
+  const docPath = `verifications/${safeId}`;
   try {
     await deleteDoc(doc(db, 'verifications', safeId));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
     console.warn('Firestore verification delete notice:', error);
   }
 }
@@ -1098,7 +1235,7 @@ export async function fetchNotificationSettingsFromFirestore(): Promise<AdminNot
   }
 
   let staticSettings: AdminNotificationSettings | null = null;
-  if (!serverSettings?.discordWebhookUrl) {
+  if (!serverSettings) {
     try {
       const baseUrl =
         typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
@@ -1137,8 +1274,31 @@ export async function fetchNotificationSettingsFromFirestore(): Promise<AdminNot
     console.warn('Firestore notification config fetch notice:', error);
   }
 
+  const getTimestampMs = (s: AdminNotificationSettings | null): number => {
+    if (!s || !s.updatedAt) return 0;
+    const ms = Date.parse(s.updatedAt);
+    return Number.isNaN(ms) ? 0 : ms;
+  };
+
+  // Pick the most recently saved settings source (tie-breaking: cloud > server > local > static)
+  const candidates = [cloudSettings, serverSettings, localSettings, staticSettings].filter(
+    (x): x is AdminNotificationSettings => x !== null
+  );
+  let primary: AdminNotificationSettings | null = candidates[0] || null;
+  let bestTime = getTimestampMs(primary);
+  for (const candidate of candidates) {
+    const t = getTimestampMs(candidate);
+    if (t > bestTime) {
+      bestTime = t;
+      primary = candidate;
+    }
+  }
+
   // Pick the first non-empty valid Discord Webhook URL across Cloud, Server, Local, and Static
   const resolvedWebhookUrl =
+    (primary?.discordWebhookUrl && isValidDiscordWebhookUrl(primary.discordWebhookUrl)
+      ? primary.discordWebhookUrl
+      : '') ||
     (cloudSettings?.discordWebhookUrl && isValidDiscordWebhookUrl(cloudSettings.discordWebhookUrl)
       ? cloudSettings.discordWebhookUrl
       : '') ||
@@ -1151,18 +1311,19 @@ export async function fetchNotificationSettingsFromFirestore(): Promise<AdminNot
     (staticSettings?.discordWebhookUrl && isValidDiscordWebhookUrl(staticSettings.discordWebhookUrl)
       ? staticSettings.discordWebhookUrl
       : '') ||
+    primary?.discordWebhookUrl ||
     cloudSettings?.discordWebhookUrl ||
     serverSettings?.discordWebhookUrl ||
     localSettings?.discordWebhookUrl ||
     staticSettings?.discordWebhookUrl ||
     '';
 
-  const primary = cloudSettings || serverSettings || localSettings || staticSettings;
   const merged: AdminNotificationSettings = {
     emailEnabled: primary ? primary.emailEnabled !== false : true,
     discordWebhookUrl: resolvedWebhookUrl,
     spicyVerificationEnabled: primary ? primary.spicyVerificationEnabled !== false : true,
     updatedAt:
+      primary?.updatedAt ||
       cloudSettings?.updatedAt ||
       serverSettings?.updatedAt ||
       localSettings?.updatedAt ||
@@ -1175,17 +1336,39 @@ export async function fetchNotificationSettingsFromFirestore(): Promise<AdminNot
     // Ignore
   }
 
-  // Auto-backfill if local or server has a valid Discord Webhook URL that isn't in Firestore or Server yet
-  if (resolvedWebhookUrl && isValidDiscordWebhookUrl(resolvedWebhookUrl)) {
-    if (!cloudSettings || cloudSettings.discordWebhookUrl !== resolvedWebhookUrl) {
+  // Only Creator Admin may backfill notification settings to Firestore/Server
+  if (isCurrentUserCreator()) {
+    const cloudTime = getTimestampMs(cloudSettings);
+    const mergedTime = getTimestampMs(merged);
+    const needsCloudSync =
+      !cloudSettings ||
+      mergedTime > cloudTime ||
+      (resolvedWebhookUrl && isValidDiscordWebhookUrl(resolvedWebhookUrl) && cloudSettings.discordWebhookUrl !== resolvedWebhookUrl);
+
+    if (needsCloudSync) {
       setDoc(doc(db, 'spicyWhitelist', NOTIFICATION_CONFIG_DOC_ID), {
         emailEnabled: merged.emailEnabled,
-        discordWebhookUrl: resolvedWebhookUrl,
+        discordWebhookUrl: resolvedWebhookUrl.slice(0, 500),
         spicyVerificationEnabled: merged.spicyVerificationEnabled,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {});
+        updatedAt: merged.updatedAt || new Date().toISOString(),
+      }).catch((error) => {
+        if (isPermissionDeniedError(error)) {
+          handleFirestoreError(
+            error,
+            OperationType.WRITE,
+            `spicyWhitelist/${NOTIFICATION_CONFIG_DOC_ID}`
+          );
+        }
+      });
     }
-    if (!serverSettings || serverSettings.discordWebhookUrl !== resolvedWebhookUrl) {
+
+    const serverTime = getTimestampMs(serverSettings);
+    const needsServerSync =
+      !serverSettings ||
+      mergedTime > serverTime ||
+      (resolvedWebhookUrl && isValidDiscordWebhookUrl(resolvedWebhookUrl) && serverSettings.discordWebhookUrl !== resolvedWebhookUrl);
+
+    if (needsServerSync) {
       fetch('/api/notification-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1202,7 +1385,7 @@ export async function saveNotificationSettingsToFirestore(
 ): Promise<void> {
   const payload: AdminNotificationSettings = {
     emailEnabled: settings.emailEnabled !== false,
-    discordWebhookUrl: normalizeDiscordWebhookUrl(settings.discordWebhookUrl || ''),
+    discordWebhookUrl: normalizeDiscordWebhookUrl(settings.discordWebhookUrl || '').slice(0, 500),
     spicyVerificationEnabled: settings.spicyVerificationEnabled !== false,
     updatedAt: new Date().toISOString(),
   };
@@ -1213,14 +1396,29 @@ export async function saveNotificationSettingsToFirestore(
     // Ignore
   }
 
-  await Promise.allSettled([
-    setDoc(doc(db, 'spicyWhitelist', NOTIFICATION_CONFIG_DOC_ID), payload),
+  const tasks: Promise<unknown>[] = [
     fetch('/api/notification-settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  ]);
+  ];
+
+  if (isCurrentUserCreator()) {
+    tasks.push(
+      setDoc(doc(db, 'spicyWhitelist', NOTIFICATION_CONFIG_DOC_ID), payload).catch((error) => {
+        if (isPermissionDeniedError(error)) {
+          handleFirestoreError(
+            error,
+            OperationType.WRITE,
+            `spicyWhitelist/${NOTIFICATION_CONFIG_DOC_ID}`
+          );
+        }
+      })
+    );
+  }
+
+  await Promise.allSettled(tasks);
 }
 
 async function deliverDiscordWebhookPayload(
@@ -1427,6 +1625,9 @@ export function subscribeToBoardNotes(
       onUpdate(items);
     },
     (error) => {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, 'boardNotes');
+      }
       console.warn('Firestore boardNotes snapshot notice (using server backup):', error?.message || error);
     }
   );
@@ -1438,39 +1639,55 @@ export function subscribeToBoardNotes(
 
 export async function saveBoardNoteToFirestore(note: BoardNote): Promise<void> {
   const safeId = note.id.slice(0, 128);
+  const docPath = `boardNotes/${safeId}`;
   try {
     await setDoc(doc(db, 'boardNotes', safeId), {
       id: safeId,
       recipient: (note.recipient || '').trim().slice(0, 120),
       content: (note.content || '').slice(0, 2000),
-      paperStyle: note.paperStyle || 'kraft',
-      pinStyle: note.pinStyle || 'washi-gold',
-      fontStyle: note.fontStyle || 'sans',
+      paperStyle: (note.paperStyle || 'kraft').slice(0, 30),
+      pinStyle: (note.pinStyle || 'washi-gold').slice(0, 30),
+      fontStyle: (note.fontStyle || 'sans').slice(0, 30),
       rotation: Number(note.rotation) || 0,
       heartCount: Math.max(0, Number(note.heartCount) || 0),
-      createdAt: note.createdAt || new Date().toISOString(),
+      createdAt: (note.createdAt || new Date().toISOString()).slice(0, 50),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Firestore boardNote save notice:', error);
   }
 }
 
 export async function incrementBoardNoteHeartInFirestore(noteId: string): Promise<void> {
   const safeId = noteId.slice(0, 128);
+  const docRef = doc(db, 'boardNotes', safeId);
+  const docPath = `boardNotes/${safeId}`;
   try {
-    await updateDoc(doc(db, 'boardNotes', safeId), {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return;
+    await updateDoc(docRef, {
       heartCount: increment(1),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    }
     console.warn('Failed to increment boardNote heartCount in Firestore:', error);
   }
 }
 
 export async function deleteBoardNoteFromFirestore(noteId: string): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = noteId.slice(0, 128);
+  const docPath = `boardNotes/${safeId}`;
   try {
     await deleteDoc(doc(db, 'boardNotes', safeId));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
     console.warn('Firestore boardNote delete notice:', error);
   }
 }
@@ -1540,6 +1757,9 @@ export function subscribeToSpecialTrays(
       onUpdate(items);
     },
     (error) => {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, 'specialTrays');
+      }
       console.warn('Firestore specialTrays snapshot notice (using server backup):', error?.message || error);
     }
   );
@@ -1572,28 +1792,38 @@ export async function fetchSpecialTraysFromFirestore(): Promise<SpecialTray[]> {
 }
 
 export async function saveSpecialTrayToFirestore(tray: SpecialTray): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = tray.id.slice(0, 128);
+  const docPath = `specialTrays/${safeId}`;
   try {
     await setDoc(doc(db, 'specialTrays', safeId), {
       id: safeId,
       name: (tray.name || 'Khay Đặc Biệt').trim().slice(0, 160),
       description: (tray.description || '').trim().slice(0, 500),
-      colorTheme: tray.colorTheme || 'hinoki',
+      colorTheme: (tray.colorTheme || 'hinoki').slice(0, 40),
       characterIds: Array.isArray(tray.characterIds) ? tray.characterIds.slice(0, 200) : [],
       order: typeof tray.order === 'number' ? tray.order : 0,
-      createdAt: tray.createdAt || new Date().toISOString(),
-      updatedAt: tray.updatedAt || new Date().toISOString(),
+      createdAt: (tray.createdAt || new Date().toISOString()).slice(0, 50),
+      updatedAt: (tray.updatedAt || new Date().toISOString()).slice(0, 50),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
     console.warn('Firestore saveSpecialTray notice:', error);
   }
 }
 
 export async function deleteSpecialTrayFromFirestore(trayId: string): Promise<void> {
+  if (!isCurrentUserCreator()) return;
   const safeId = trayId.slice(0, 128);
+  const docPath = `specialTrays/${safeId}`;
   try {
     await deleteDoc(doc(db, 'specialTrays', safeId));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
     console.warn('Firestore deleteSpecialTray notice:', error);
   }
 }
