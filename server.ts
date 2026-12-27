@@ -329,17 +329,36 @@ function ensureDatabase(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as DatabaseSchema;
+    const getCharCreatedMs = (c: StoredCharacter): number => {
+      const createdMs = c.createdAt ? Date.parse(c.createdAt) : NaN;
+      if (Number.isFinite(createdMs) && createdMs > 0) return createdMs;
+      const match = typeof c.id === 'string' ? c.id.match(/^tako_(\d{10,16})(?:_|$)/) : null;
+      if (match) {
+        const idMs = Number(match[1]);
+        if (Number.isFinite(idMs) && idMs > 0) return idMs;
+      }
+      const updatedMs = c.updatedAt ? Date.parse(c.updatedAt) : NaN;
+      if (Number.isFinite(updatedMs) && updatedMs > 0) return updatedMs;
+      return 0;
+    };
+
     const characters = Array.isArray(parsed.characters)
-      ? parsed.characters.map((c) => ({
-          ...c,
-          artwork: c.artwork || '',
-          avatar: c.avatar || c.artwork || '',
-          coverImage: c.coverImage || c.artwork || '',
-          is_spicy: Boolean(c.is_spicy),
-          allowsMale: Boolean(c.allowsMale),
-          allowsFemale: Boolean(c.allowsFemale),
-          imagePosition: c.imagePosition || 'center',
-        }))
+      ? parsed.characters
+          .map((c) => ({
+            ...c,
+            artwork: c.artwork || '',
+            avatar: c.avatar || c.artwork || '',
+            coverImage: c.coverImage || c.artwork || '',
+            is_spicy: Boolean(c.is_spicy),
+            allowsMale: Boolean(c.allowsMale),
+            allowsFemale: Boolean(c.allowsFemale),
+            imagePosition: c.imagePosition || 'center',
+          }))
+          .sort((a, b) => {
+            const diff = getCharCreatedMs(b) - getCharCreatedMs(a);
+            if (diff !== 0) return diff;
+            return (b.id || '').localeCompare(a.id || '');
+          })
       : [];
 
     const fbMap = new Map<string, StoredFeedback>();
@@ -704,7 +723,22 @@ async function startServer() {
     }
 
     if (changed) {
-      db.characters.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      db.characters.sort((a, b) => {
+        const parseMs = (c: StoredCharacter) => {
+          const createdMs = c.createdAt ? Date.parse(c.createdAt) : NaN;
+          if (Number.isFinite(createdMs) && createdMs > 0) return createdMs;
+          const match = typeof c.id === 'string' ? c.id.match(/^tako_(\d{10,16})(?:_|$)/) : null;
+          if (match) {
+            const idMs = Number(match[1]);
+            if (Number.isFinite(idMs) && idMs > 0) return idMs;
+          }
+          const updatedMs = c.updatedAt ? Date.parse(c.updatedAt) : NaN;
+          return Number.isFinite(updatedMs) && updatedMs > 0 ? updatedMs : 0;
+        };
+        const diff = parseMs(b) - parseMs(a);
+        if (diff !== 0) return diff;
+        return (b.id || '').localeCompare(a.id || '');
+      });
       saveDatabase(db);
     }
     res.json({ characters: ensureDatabase().characters });

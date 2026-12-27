@@ -602,6 +602,93 @@ export async function removeCharacterFromUserBox(uid: string, characterId: strin
 }
 
 /**
+ * Parse a timestamp value (ISO string, numeric ms/seconds, or Firestore Timestamp object)
+ * into epoch milliseconds. Returns NaN if unparseable.
+ */
+function parseTimestampMs(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === '') return NaN;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return NaN;
+    return raw < 1e11 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return NaN;
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric < 1e11 ? numeric * 1000 : numeric;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  if (typeof raw === 'object') {
+    const obj = raw as {
+      toMillis?: () => number;
+      toDate?: () => Date;
+      seconds?: number;
+      _seconds?: number;
+      nanoseconds?: number;
+      _nanoseconds?: number;
+    };
+    if (typeof obj.toMillis === 'function') {
+      const ms = obj.toMillis();
+      return Number.isFinite(ms) && ms > 0 ? ms : NaN;
+    }
+    if (typeof obj.toDate === 'function') {
+      const d = obj.toDate();
+      const ms = d instanceof Date ? d.getTime() : NaN;
+      return Number.isFinite(ms) && ms > 0 ? ms : NaN;
+    }
+    const secs = typeof obj.seconds === 'number' ? obj.seconds : obj._seconds;
+    const nanos = typeof obj.nanoseconds === 'number' ? obj.nanoseconds : (obj._nanoseconds || 0);
+    if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0) {
+      return secs * 1000 + Math.floor(nanos / 1e6);
+    }
+  }
+  return NaN;
+}
+
+function extractTimestampFromCharacterId(id?: string): number {
+  if (!id || typeof id !== 'string') return NaN;
+  const match = id.match(/^tako_(\d{10,16})(?:_|$)/);
+  if (!match) return NaN;
+  const ms = Number(match[1]);
+  return Number.isFinite(ms) && ms > 0 ? ms : NaN;
+}
+
+export function normalizeTimestampString(raw: unknown, fallback?: unknown): string {
+  const ms = parseTimestampMs(raw);
+  if (Number.isFinite(ms) && ms > 0) {
+    return new Date(ms).toISOString();
+  }
+  const fallbackMs = parseTimestampMs(fallback);
+  if (Number.isFinite(fallbackMs) && fallbackMs > 0) {
+    return new Date(fallbackMs).toISOString();
+  }
+  return '';
+}
+
+export function getCharacterCreatedMs(
+  char: Pick<TakoyakiCharacter, 'id' | 'createdAt' | 'updatedAt'>
+): number {
+  const createdMs = parseTimestampMs(char.createdAt);
+  if (Number.isFinite(createdMs) && createdMs > 0) return createdMs;
+  const idMs = extractTimestampFromCharacterId(char.id);
+  if (Number.isFinite(idMs) && idMs > 0) return idMs;
+  const updatedMs = parseTimestampMs(char.updatedAt);
+  if (Number.isFinite(updatedMs) && updatedMs > 0) return updatedMs;
+  return 0;
+}
+
+export function sortCharactersNewestFirst(list: TakoyakiCharacter[]): TakoyakiCharacter[] {
+  return [...list].sort((a, b) => {
+    const diff = getCharacterCreatedMs(b) - getCharacterCreatedMs(a);
+    if (diff !== 0) return diff;
+    return (b.id || '').localeCompare(a.id || '');
+  });
+}
+
+/**
  * Load characters stored in Firestore using a quota-efficient one-time fetch
  * instead of a continuous onSnapshot stream that re-reads all 350KB+ documents
  * on every viewCount/playCount increment.
@@ -624,6 +711,12 @@ export function subscribeToCharacters(
         const data = docSnap.data();
         if (data && data.name) {
           const artwork = data.artwork || '';
+          const idCreatedMs = extractTimestampFromCharacterId(docSnap.id);
+          const createdAt = normalizeTimestampString(
+            data.createdAt,
+            Number.isFinite(idCreatedMs) ? idCreatedMs : undefined
+          );
+          const updatedAt = normalizeTimestampString(data.updatedAt, createdAt);
           chars.push({
             id: docSnap.id,
             name: data.name || '',
@@ -648,17 +741,14 @@ export function subscribeToCharacters(
             playCount: Math.max(0, Number(data.playCount) || 0),
             viewCount: Math.max(0, Number(data.viewCount) || 0),
             favoriteCount: Math.max(0, Number(data.favoriteCount) || 0),
-            createdAt: data.createdAt || new Date().toISOString(),
-            updatedAt: data.updatedAt || new Date().toISOString(),
+            createdAt,
+            updatedAt,
             status: data.status === 'draft' ? 'draft' : 'published',
             imagePosition: typeof data.imagePosition === 'string' && data.imagePosition ? data.imagePosition : undefined,
           });
         }
       });
-      chars.sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-      onUpdate(chars);
+      onUpdate(sortCharactersNewestFirst(chars));
     })
     .catch((error) => {
       console.warn('Firestore characters fetch notice (using server backup):', error?.message || error);

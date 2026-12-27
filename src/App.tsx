@@ -13,6 +13,9 @@ import {
   saveCharacterToFirestore,
   deleteCharacterFromFirestore,
   incrementCharacterMetric,
+  normalizeTimestampString,
+  getCharacterCreatedMs,
+  sortCharactersNewestFirst,
   subscribeToFeedbacks,
   saveFeedbackToFirestore,
   incrementFeedbackHelpfulInFirestore,
@@ -72,7 +75,9 @@ export default function App() {
       const saved = localStorage.getItem(CHARACTERS_CACHE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return sortCharactersNewestFirst(parsed);
+        }
       }
     } catch {
       // Ignore
@@ -509,28 +514,43 @@ export default function App() {
         }
 
         if (charsList && !isCancelled) {
-          const formatted = charsList.map((c: TakoyakiCharacter) => ({
-            ...c,
-            artwork: c.artwork || '',
-            avatar: c.avatar || c.artwork || '',
-            coverImage: c.coverImage || c.artwork || '',
-            is_spicy: Boolean(c.is_spicy),
-            imagePosition: c.imagePosition || 'center',
-          }));
+          const formatted = sortCharactersNewestFirst(
+            charsList.map((c: TakoyakiCharacter) => ({
+              ...c,
+              artwork: c.artwork || '',
+              avatar: c.avatar || c.artwork || '',
+              coverImage: c.coverImage || c.artwork || '',
+              is_spicy: Boolean(c.is_spicy),
+              imagePosition: c.imagePosition || 'center',
+              createdAt: normalizeTimestampString(c.createdAt) || (typeof c.createdAt === 'string' ? c.createdAt : ''),
+              updatedAt: normalizeTimestampString(c.updatedAt) || (typeof c.updatedAt === 'string' ? c.updatedAt : ''),
+            }))
+          );
           setCharacters((prev) => {
-            if (prev.length === 0) return formatted;
+            if (prev.length === 0) {
+              try {
+                localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(formatted));
+              } catch {
+                // Ignore storage limit
+              }
+              return formatted;
+            }
             const byId = new Map<string, TakoyakiCharacter>();
             for (const item of formatted) byId.set(item.id, item);
             for (const item of prev) {
               const s = byId.get(item.id);
               if (s) {
-                const sTime = s.updatedAt ? new Date(s.updatedAt).getTime() : 0;
-                const itemTime = item.updatedAt ? new Date(item.updatedAt).getTime() : 0;
+                const sTime = Date.parse(normalizeTimestampString(s.updatedAt) || '') || 0;
+                const itemTime = Date.parse(normalizeTimestampString(item.updatedAt) || '') || 0;
                 const newer = itemTime > sTime ? item : s;
                 const older = itemTime > sTime ? s : item;
                 byId.set(item.id, {
                   ...older,
                   ...newer,
+                  createdAt:
+                    normalizeTimestampString(newer.createdAt) ||
+                    normalizeTimestampString(older.createdAt) ||
+                    '',
                   imagePosition: newer.imagePosition || older.imagePosition || 'center',
                   playCount: Math.max(s.playCount || 0, item.playCount || 0),
                   favoriteCount: Math.max(s.favoriteCount || 0, item.favoriteCount || 0),
@@ -539,13 +559,14 @@ export default function App() {
                 byId.set(item.id, item);
               }
             }
-            return Array.from(byId.values());
+            const merged = sortCharactersNewestFirst(Array.from(byId.values()));
+            try {
+              localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(merged));
+            } catch {
+              // Ignore storage limit
+            }
+            return merged;
           });
-          try {
-            localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(formatted));
-          } catch {
-            // Ignore storage limit
-          }
         }
       } catch (err) {
         console.warn('Initial characters load warning:', err);
@@ -578,13 +599,17 @@ export default function App() {
         if (syncRes.ok && !isCancelled) {
           const syncData = await syncRes.json();
           if (Array.isArray(syncData.characters) && syncData.characters.length > 0) {
-            const formatted = syncData.characters.map((c: TakoyakiCharacter) => ({
-              ...c,
-              is_spicy: Boolean(c.is_spicy), 
-              avatar: c.avatar || c.artwork || '', 
-              coverImage: c.coverImage || c.artwork || '',
-              imagePosition: c.imagePosition || 'center',
-            }));
+            const formatted = sortCharactersNewestFirst(
+              syncData.characters.map((c: TakoyakiCharacter) => ({
+                ...c,
+                is_spicy: Boolean(c.is_spicy), 
+                avatar: c.avatar || c.artwork || '', 
+                coverImage: c.coverImage || c.artwork || '',
+                imagePosition: c.imagePosition || 'center',
+                createdAt: normalizeTimestampString(c.createdAt) || (typeof c.createdAt === 'string' ? c.createdAt : ''),
+                updatedAt: normalizeTimestampString(c.updatedAt) || (typeof c.updatedAt === 'string' ? c.updatedAt : ''),
+              }))
+            );
             setCharacters(formatted);
             try {
               localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(formatted));
@@ -606,15 +631,37 @@ export default function App() {
           }
           for (const item of cloudChars) {
             const existing = byId.get(item.id);
-            byId.set(item.id, {
-              ...existing,
-              ...item,
-              imagePosition: item.imagePosition || existing?.imagePosition || 'center',
-            });
+            const existingTime = Date.parse(normalizeTimestampString(existing?.updatedAt) || '') || 0;
+            const itemTime = Date.parse(normalizeTimestampString(item.updatedAt) || '') || 0;
+            const isExistingNewer = existing && existingTime > itemTime;
+            byId.set(
+              item.id,
+              isExistingNewer
+                ? {
+                    ...item,
+                    ...existing,
+                    createdAt:
+                      normalizeTimestampString(existing.createdAt) ||
+                      normalizeTimestampString(item.createdAt) ||
+                      '',
+                    imagePosition: existing.imagePosition || item.imagePosition || 'center',
+                    playCount: Math.max(existing.playCount || 0, item.playCount || 0),
+                    favoriteCount: Math.max(existing.favoriteCount || 0, item.favoriteCount || 0),
+                  }
+                : {
+                    ...existing,
+                    ...item,
+                    createdAt:
+                      normalizeTimestampString(item.createdAt) ||
+                      normalizeTimestampString(existing?.createdAt) ||
+                      '',
+                    imagePosition: item.imagePosition || existing?.imagePosition || 'center',
+                    playCount: Math.max(existing?.playCount || 0, item.playCount || 0),
+                    favoriteCount: Math.max(existing?.favoriteCount || 0, item.favoriteCount || 0),
+                  }
+            );
           }
-          const merged = Array.from(byId.values()).sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-          );
+          const merged = sortCharactersNewestFirst(Array.from(byId.values()));
           try {
             localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(merged));
           } catch {
@@ -995,7 +1042,7 @@ export default function App() {
 
   //All published characters
   const publishedCharacters = useMemo(
-    () => characters.filter((c) => c.status === 'published'),
+    () => sortCharactersNewestFirst(characters.filter((c) => c.status === 'published')),
     [characters]
   );
 
@@ -1303,10 +1350,11 @@ export default function App() {
     // 3. Immediate local state update for zero-latency feedback
     setCharacters((prev) => {
       const idx = prev.findIndex((c) => c.id === id);
-      const next =
+      const next = sortCharactersNewestFirst(
         idx !== -1
           ? prev.map((c) => (c.id === id ? charToSave : c))
-          : [charToSave, ...prev];
+          : [charToSave, ...prev]
+      );
       try {
         localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(next));
       } catch {
@@ -1593,12 +1641,7 @@ export default function App() {
   };
 
   const freshBatchList = useMemo(
-    () =>
-      [...publishedCharacters]
-        .sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        )
-        .slice(0, 3),
+    () => sortCharactersNewestFirst(publishedCharacters).slice(0, 3),
     [publishedCharacters]
   );
 
@@ -1617,13 +1660,17 @@ export default function App() {
       return [...rankingPool].sort((a, b) => {
         const diff = (b.playCount || 0) - (a.playCount || 0);
         if (diff !== 0) return diff;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        const timeDiff = getCharacterCreatedMs(b) - getCharacterCreatedMs(a);
+        if (timeDiff !== 0) return timeDiff;
+        return (b.id || '').localeCompare(a.id || '');
       });
     }
     return [...rankingPool].sort((a, b) => {
       const diff = (b.favoriteCount || 0) - (a.favoriteCount || 0);
       if (diff !== 0) return diff;
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      const timeDiff = getCharacterCreatedMs(b) - getCharacterCreatedMs(a);
+      if (timeDiff !== 0) return timeDiff;
+      return (b.id || '').localeCompare(a.id || '');
     });
   }, [rankingPool, rankingSort]);
 
