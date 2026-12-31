@@ -48,7 +48,7 @@ import {
   ActiveTab,
 } from './types';
 import { Navbar } from './components/Navbar';
-import { WelcomeHeroPage, TakoyakiStallHero } from './components/TakoyakiStallHero';
+import { WelcomeHeroPage, TakoyakiStallHero, TakoyakiBallCover } from './components/TakoyakiStallHero';
 import { CharacterDetailModal } from './components/CharacterDetailModal';
 import { TakoyakiKitchen } from './components/TakoyakiKitchen';
 import { TakoyakiTraySection } from './components/TakoyakiTraySection';
@@ -58,7 +58,7 @@ import { ChalkboardSection } from './components/ChalkboardSection';
 import { SpecialTraysSection } from './components/SpecialTraysSection';
 import { UserProfilePage } from './components/UserProfilePage';
 import { playGreetingSound } from './utils/greetingSound';
-import { Search, X, ChefHat, Flame, LogIn, LogOut, UserCheck, User as UserIcon, Lock, Bell } from 'lucide-react';
+import { Search, X, ChefHat, Flame, LogIn, LogOut, UserCheck, User as UserIcon, Lock, Bell, Sparkles } from 'lucide-react';
 
 const GUEST_FAVORITES_STORAGE_KEY = 'takoyaki_guest_box_favorites_v1';
 const getAccountBoxCacheKey = (uid: string) => `takoyaki_user_box_${uid}_v1`;
@@ -480,6 +480,8 @@ export default function App() {
 
   // Account / Google Login Modal state
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
+  // Welcome modal shown right after clicking "Quẹo lựa takoyaki" on the cover page
+  const [isWelcomeEnterModalOpen, setIsWelcomeEnterModalOpen] = useState<boolean>(false);
 
   // Ranking category sub-filter & flavor filter: Most Favorite vs Best Seller
   const [rankingSort, setRankingSort] = useState<'bestsellers' | 'favorites'>('bestsellers');
@@ -1763,6 +1765,7 @@ export default function App() {
       const result = await signInWithGoogle();
       if (result) {
         setIsAuthModalOpen(false);
+        setIsWelcomeEnterModalOpen(false);
         setActiveTab('profile');
       }
     } catch (err: unknown) {
@@ -1884,7 +1887,11 @@ export default function App() {
         {/* DEDICATED OPENING PAGE: Hero Stall Banner with "Quẹo lựa takoyaki" */}
         {activeTab === 'welcome' && (
           <WelcomeHeroPage
-            onEnterTrays={() => setActiveTab('discover')}
+            onEnterTrays={() => {
+              setActiveTab('discover');
+              setAuthError(null);
+              setIsWelcomeEnterModalOpen(true);
+            }}
           />
         )}
 
@@ -2227,6 +2234,156 @@ export default function App() {
                       </div>
                     </button>
                   ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Welcome Enter Modal (3 Newest Characters + Google Sign-In) */}
+      {isWelcomeEnterModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#432314]/45 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Thông báo 3 nhân vật mới và đăng nhập"
+          onClick={() => setIsWelcomeEnterModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#FAF5EB] border-2 border-[#D4A373] rounded-2xl p-5 sm:p-6 shadow-2xl space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-[#E5D3B3]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#FDECE8] border border-[#E8C5A0] flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5 text-[#E57C29]" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-lg font-bold text-[#432314] leading-tight">
+                    3 viên takoyaki mới ra lò!
+                  </h3>
+                  <p className="text-xs text-[#7A5C4F] mt-0.5">
+                    Vừa xuất xưởng nóng hổi tại quầy Cáo Bel
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsWelcomeEnterModalOpen(false)}
+                className="p-1.5 rounded-lg text-[#846C5B] hover:text-[#432314] hover:bg-[#F5EBD9] transition-colors cursor-pointer shrink-0"
+                aria-label="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* 3 Newest Characters Announcement */}
+            {freshBatchList.length > 0 ? (
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                {freshBatchList.map((char, idx) => {
+                  const thumb = char.avatar || char.artwork || char.coverImage;
+                  return (
+                    <button
+                      key={char.id}
+                      type="button"
+                      onClick={() => {
+                        setIsWelcomeEnterModalOpen(false);
+                        handleSelectCharacter(char);
+                      }}
+                      className="group text-center bg-[#FFFDF8] hover:bg-[#FFF5E8] border border-[#E5D3B3] hover:border-[#E57C29] rounded-xl p-2 sm:p-2.5 transition-all cursor-pointer flex flex-col items-center gap-2 shadow-xs"
+                    >
+                      <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-[#E8D4BE] group-hover:border-[#E57C29] transition-colors shrink-0">
+                        {thumb ? (
+                          <img
+                            src={thumb}
+                            alt={char.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            style={{ objectPosition: char.imagePosition || 'center' }}
+                          />
+                        ) : (
+                          <TakoyakiBallCover isSpicy={Boolean(char.is_spicy)} seed={idx} />
+                        )}
+                      </div>
+                      <div className="w-full min-w-0">
+                        <p className="font-display text-xs sm:text-[13px] font-bold text-[#432314] group-hover:text-[#E57C29] line-clamp-2 leading-snug transition-colors">
+                          {char.name}
+                        </p>
+                        <p className={`text-[10px] font-semibold mt-0.5 ${char.is_spicy ? 'text-[#C84B31]' : 'text-[#7A5C4F]'}`}>
+                          {char.is_spicy ? '🌶️ Cay tê' : 'Vị gốc'}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-5 text-center rounded-xl bg-[#F5EBD9]/60 border border-[#E5D3B3] text-xs text-[#7A5C4F]">
+                Đang tải mẻ bánh mới nhất...
+              </div>
+            )}
+
+            {/* Google Sign-In Section */}
+            <div className="pt-4 border-t border-[#E5D3B3]">
+              {authError && (
+                <div className="mb-3 p-3 rounded-xl bg-[#FDECE8] border border-[#C84B31] text-xs text-[#C84B31] font-medium">
+                  {authError}
+                </div>
+              )}
+
+              {!currentUser ? (
+                <div className="space-y-3 text-center">
+                  <div className="flex items-center justify-center gap-1.5 text-sm font-semibold text-[#432314]">
+                    <ChefHat className="w-4 h-4 text-[#E57C29]" />
+                    <span>Đăng kí làm khách quen tiệm Cáo Bel nhé</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={handleGoogleLogin}
+                    className="w-full py-3 px-5 rounded-xl bg-[#432314] hover:bg-[#5A321E] text-[#FAF5EB] font-semibold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <LogIn className="w-4 h-4 text-[#E57C29]" />
+                    <span>{isSigningIn ? 'Đang đăng nhập...' : 'Đăng nhập với Google'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsWelcomeEnterModalOpen(false)}
+                    className="w-full py-2 text-xs font-semibold text-[#846C5B] hover:text-[#432314] transition-colors cursor-pointer"
+                  >
+                    Để sau, vào quầy lựa bánh luôn →
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F5EBD9] border border-[#E5D3B3]">
+                    {currentUser.photoURL ? (
+                      <img
+                        src={currentUser.photoURL}
+                        alt={currentUser.displayName || 'User'}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-full object-cover border border-[#D4A373] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full bg-[#E57C29] text-white flex items-center justify-center font-display font-bold shrink-0">
+                        {(currentUser.displayName || currentUser.email || 'U').charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs text-[#7A5C4F]">Chào mừng trở lại,</p>
+                      <p className="font-display text-sm font-bold text-[#432314] truncate">
+                        {currentUser.displayName || currentUser.email || 'Khách quen'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsWelcomeEnterModalOpen(false)}
+                    className="w-full py-2.5 px-5 rounded-xl bg-[#E57C29] hover:bg-[#D46B1A] text-white font-semibold text-sm transition-colors cursor-pointer shadow-xs"
+                  >
+                    Vào quầy lựa bánh ngay →
+                  </button>
                 </div>
               )}
             </div>
