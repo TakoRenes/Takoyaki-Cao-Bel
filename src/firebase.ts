@@ -19,6 +19,7 @@ import {
   collection,
   query,
   where,
+  limit,
   onSnapshot,
   setDoc,
   deleteDoc,
@@ -827,49 +828,148 @@ export async function deleteCharacterFromFirestore(characterId: string): Promise
   }
 }
 
+export interface CharacterLiveMetrics {
+  playCount: number;
+  viewCount: number;
+}
+
+/**
+ * Subscribe to lightweight live play/view counters across all devices and IPs.
+ * Each document is ~120 bytes (no base64 artwork), keeping quota usage minimal.
+ */
+export function subscribeToCharacterMetrics(
+  onUpdate: (metricsById: Record<string, CharacterLiveMetrics>) => void
+): () => void {
+  const path = 'characterMetrics';
+  const metricsQuery = query(collection(db, path), limit(100));
+  const unsubscribe = onSnapshot(
+    metricsQuery,
+    (snapshot) => {
+      const metricsById: Record<string, CharacterLiveMetrics> = {};
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (!data) return;
+        metricsById[docSnap.id] = {
+          playCount: Math.max(0, Number(data.playCount) || 0),
+          viewCount: Math.max(0, Number(data.viewCount) || 0),
+        };
+      });
+      onUpdate(metricsById);
+    },
+    (error) => {
+      if (isPermissionDeniedError(error)) {
+        console.warn('Firestore characterMetrics permission notice:', error?.message || error);
+      } else {
+        console.warn('Firestore characterMetrics sync notice:', error?.message || error);
+      }
+    }
+  );
+  return unsubscribe;
+}
+
+function isNotFoundError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  return (
+    code === 'not-found' ||
+    msg.includes('No document to update') ||
+    msg.toLowerCase().includes('not-found')
+  );
+}
+
 /**
  * Increment view count, play count, or favorite count on a character in Firestore.
+ * - 'play' and 'view' work globally across all devices/IPs (including guests) using atomic +1 increments
+ *   and sync in real time via the lightweight /characterMetrics collection.
+ * - 'favorite' and 'unfavorite' remain strictly restricted to verified signed-in accounts.
  */
 export async function incrementCharacterMetric(
   characterId: string,
   metric: 'view' | 'play' | 'favorite' | 'unfavorite'
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
-  const safeId = characterId.slice(0, 128);
-  const docRef = doc(db, 'characters', safeId);
-  const docPath = `characters/${safeId}`;
-  try {
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) return;
-    const data = snap.data();
-    if (!data || typeof data.name !== 'string' || typeof data.status !== 'string') return;
-    if (metric === 'unfavorite' && (Number(data.favoriteCount) || 0) <= 0) return;
+  const safeId = characterId.trim().slice(0, 128);
+  if (!safeId || !/^[a-zA-Z0-9_-]+$/.test(safeId)) return;
 
-    let delta = 1;
-    let field = 'viewCount';
-    if (metric === 'view') {
-      field = 'viewCount';
-      delta = 1;
-    } else if (metric === 'play') {
-      field = 'playCount';
-      delta = 1;
-    } else if (metric === 'favorite') {
-      field = 'favoriteCount';
-      delta = 1;
-    } else if (metric === 'unfavorite') {
-      field = 'favoriteCount';
-      delta = -1;
+  const charRef = doc(db, 'characters', safeId);
+  const charPath = `characters/${safeId}`;
+
+  if (metric === 'favorite' || metric === 'unfavorite') {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+    try {
+      const snap = await getDoc(charRef);
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (!data || typeof data.name !== 'string' || typeof data.status !== 'string') return;
+      if (metric === 'unfavorite' && (Number(data.favoriteCount) || 0) <= 0) return;
+
+      await updateDoc(charRef, {
+        favoriteCount: increment(metric === 'favorite' ? 1 : -1),
+      });
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.UPDATE, charPath);
+      }
+      console.warn('Failed to update character favorite metric in Firestore:', error);
     }
+    return;
+  }
 
-    await updateDoc(docRef, {
-      [field]: increment(delta),
-      updatedAt: new Date().toISOString(),
+  const field = metric === 'play' ? 'playCount' : 'viewCount';
+  const metricRef = doc(db, 'characterMetrics', safeId);
+  const metricPath = `characterMetrics/${safeId}`;
+  const nowIso = new Date().toISOString();
+
+  // 1. Atomically increment the authoritative character document (works for guests & all IPs)
+  let charIncremented = false;
+  try {
+    await updateDoc(charRef, {
+      [field]: increment(1),
     });
+    charIncremented = true;
   } catch (error) {
     if (isPermissionDeniedError(error)) {
-      handleFirestoreError(error, OperationType.UPDATE, docPath);
+      console.warn('Firestore character metric permission denied:', charPath, error);
+    } else if (!isNotFoundError(error)) {
+      console.warn('Failed to update character metric in Firestore:', error);
     }
-    console.warn('Failed to update character metric in Firestore:', error);
+  }
+
+  // 2. Atomically increment (or initialize once) the lightweight live metric doc for real-time sync
+  try {
+    await updateDoc(metricRef, {
+      [field]: increment(1),
+      updatedAt: nowIso,
+    });
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      try {
+        const charSnap = await getDoc(charRef);
+        if (!charSnap.exists()) return;
+        const charData = charSnap.data();
+        if (!charData || charData.status !== 'published') return;
+        const serverPlay = Math.max(0, Number(charData.playCount) || 0);
+        const serverView = Math.max(0, Number(charData.viewCount) || 0);
+        await setDoc(metricRef, {
+          characterId: safeId,
+          playCount: !charIncremented && metric === 'play' ? serverPlay + 1 : serverPlay,
+          viewCount: !charIncremented && metric === 'view' ? serverView + 1 : serverView,
+          updatedAt: nowIso,
+        });
+      } catch (createError) {
+        if (isPermissionDeniedError(createError)) {
+          console.warn('Firestore characterMetrics create permission notice:', metricPath, createError);
+        } else {
+          console.warn('Failed to initialize characterMetrics doc:', createError);
+        }
+      }
+    } else if (isPermissionDeniedError(error)) {
+      console.warn('Firestore characterMetrics update permission notice:', metricPath, error);
+    } else {
+      console.warn('Failed to update characterMetrics doc:', error);
+    }
   }
 }
 

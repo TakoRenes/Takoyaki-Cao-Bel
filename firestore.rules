@@ -201,6 +201,32 @@ service cloud.firestore {
         data.updatedAt is string && data.updatedAt.size() <= 50;
     }
 
+    function isValidCharacterMetric(data, characterId) {
+      return data.keys().hasAll(['characterId', 'playCount', 'viewCount']) &&
+        data.keys().hasOnly(['characterId', 'playCount', 'viewCount', 'updatedAt']) &&
+        data.characterId is string && data.characterId.size() > 0 && data.characterId.size() <= 128 &&
+        data.characterId == characterId &&
+        data.playCount is number && data.playCount >= 0 &&
+        data.viewCount is number && data.viewCount >= 0 &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 50));
+    }
+
+    function isValidMetricStep(incomingData, charData) {
+      return charData.status == 'published' &&
+        (
+          (!('playCount' in charData) && incomingData.playCount >= 0 && incomingData.playCount <= 1) ||
+          ('playCount' in charData && charData.playCount is number &&
+           incomingData.playCount >= charData.playCount &&
+           incomingData.playCount <= charData.playCount + 1)
+        ) &&
+        (
+          (!('viewCount' in charData) && incomingData.viewCount >= 0 && incomingData.viewCount <= 1) ||
+          ('viewCount' in charData && charData.viewCount is number &&
+           incomingData.viewCount >= charData.viewCount &&
+           incomingData.viewCount <= charData.viewCount + 1)
+        );
+    }
+
     match /test/{docId} {
       allow get: if isValidId(docId);
     }
@@ -213,8 +239,54 @@ service cloud.firestore {
         resource != null &&
         isValidCharacter(incoming()) && (
           isCreatorAdmin() ||
+          (existing().status == 'published' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['playCount']) &&
+           incoming().playCount is number &&
+           (
+             (!('playCount' in existing()) && incoming().playCount == 1) ||
+             ('playCount' in existing() && existing().playCount is number &&
+              incoming().playCount == existing().playCount + 1)
+           )) ||
+          (existing().status == 'published' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['viewCount']) &&
+           incoming().viewCount is number &&
+           (
+             (!('viewCount' in existing()) && incoming().viewCount == 1) ||
+             ('viewCount' in existing() && existing().viewCount is number &&
+              incoming().viewCount == existing().viewCount + 1)
+           )) ||
           (isVerifiedSignedIn() &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'playCount', 'favoriteCount', 'updatedAt']))
+           existing().status == 'published' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['favoriteCount']) &&
+           incoming().favoriteCount is number &&
+           incoming().favoriteCount >= 0 &&
+           (
+             (!('favoriteCount' in existing()) && incoming().favoriteCount == 1) ||
+             ('favoriteCount' in existing() && existing().favoriteCount is number &&
+              incoming().favoriteCount >= existing().favoriteCount - 1 &&
+              incoming().favoriteCount <= existing().favoriteCount + 1)
+           ))
+        );
+      allow delete: if isValidId(characterId) && isCreatorAdmin();
+    }
+
+    match /characterMetrics/{characterId} {
+      allow get: if isValidId(characterId);
+      allow list: if true;
+      allow create: if isValidId(characterId) &&
+        isValidCharacterMetric(incoming(), characterId) &&
+        exists(/databases/$(database)/documents/characters/$(characterId)) && (
+          isCreatorAdmin() ||
+          isValidMetricStep(incoming(), get(/databases/$(database)/documents/characters/$(characterId)).data)
+        );
+      allow update: if isValidId(characterId) &&
+        resource != null &&
+        isValidCharacterMetric(incoming(), characterId) && (
+          isCreatorAdmin() ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt']) &&
+           incoming().playCount == existing().playCount + 1) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'updatedAt']) &&
+           incoming().viewCount == existing().viewCount + 1)
         );
       allow delete: if isValidId(characterId) && isCreatorAdmin();
     }

@@ -378,6 +378,29 @@
         }
       },
       "required": ["id", "userId", "userEmail", "status", "submittedAt"]
+    },
+    "CharacterMetric": {
+      "title": "CharacterMetric",
+      "description": "Lightweight real-time play and view counters synced across all devices and IPs.",
+      "type": "object",
+      "properties": {
+        "characterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playCount": {
+          "type": "number"
+        },
+        "viewCount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 50
+        }
+      },
+      "required": ["characterId", "playCount", "viewCount"]
     }
   },
   "firestore": {
@@ -386,6 +409,12 @@
         "$ref": "#/entities/Character"
       },
       "description": "Stores takoyaki roleplay characters."
+    },
+    "/characterMetrics/{characterId}": {
+      "schema": {
+        "$ref": "#/entities/CharacterMetric"
+      },
+      "description": "Stores lightweight real-time playCount and viewCount synced across all devices and IPs."
     },
     "/users/{userId}/box/{characterId}": {
       "schema": {

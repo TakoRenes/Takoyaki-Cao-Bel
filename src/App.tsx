@@ -13,6 +13,7 @@ import {
   saveCharacterToFirestore,
   deleteCharacterFromFirestore,
   incrementCharacterMetric,
+  subscribeToCharacterMetrics,
   normalizeTimestampString,
   getCharacterCreatedMs,
   sortCharactersNewestFirst,
@@ -553,6 +554,7 @@ export default function App() {
                     '',
                   imagePosition: newer.imagePosition || older.imagePosition || 'center',
                   playCount: Math.max(s.playCount || 0, item.playCount || 0),
+                  viewCount: Math.max(s.viewCount || 0, item.viewCount || 0),
                   favoriteCount: Math.max(s.favoriteCount || 0, item.favoriteCount || 0),
                 });
               } else {
@@ -610,12 +612,27 @@ export default function App() {
                 updatedAt: normalizeTimestampString(c.updatedAt) || (typeof c.updatedAt === 'string' ? c.updatedAt : ''),
               }))
             );
-            setCharacters(formatted);
-            try {
-              localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(formatted));
-            } catch {
-              // Ignore
-            }
+            setCharacters((prev) => {
+              const prevById = new Map(prev.map((item) => [item.id, item]));
+              const merged = sortCharactersNewestFirst(
+                formatted.map((item) => {
+                  const existing = prevById.get(item.id);
+                  if (!existing) return item;
+                  return {
+                    ...item,
+                    playCount: Math.max(existing.playCount || 0, item.playCount || 0),
+                    viewCount: Math.max(existing.viewCount || 0, item.viewCount || 0),
+                    favoriteCount: Math.max(existing.favoriteCount || 0, item.favoriteCount || 0),
+                  };
+                })
+              );
+              try {
+                localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(merged));
+              } catch {
+                // Ignore
+              }
+              return merged;
+            });
             return;
           }
         }
@@ -646,6 +663,7 @@ export default function App() {
                       '',
                     imagePosition: existing.imagePosition || item.imagePosition || 'center',
                     playCount: Math.max(existing.playCount || 0, item.playCount || 0),
+                    viewCount: Math.max(existing.viewCount || 0, item.viewCount || 0),
                     favoriteCount: Math.max(existing.favoriteCount || 0, item.favoriteCount || 0),
                   }
                 : {
@@ -657,6 +675,7 @@ export default function App() {
                       '',
                     imagePosition: item.imagePosition || existing?.imagePosition || 'center',
                     playCount: Math.max(existing?.playCount || 0, item.playCount || 0),
+                    viewCount: Math.max(existing?.viewCount || 0, item.viewCount || 0),
                     favoriteCount: Math.max(existing?.favoriteCount || 0, item.favoriteCount || 0),
                   }
             );
@@ -677,6 +696,58 @@ export default function App() {
       unsubscribe();
     };
   }, [isCreatorMode, isAuthReady]);
+
+  // 2b. Real-time lightweight play/view counters synced across all devices, IPs, and GitHub Pages
+  useEffect(() => {
+    const unsubscribeMetrics = subscribeToCharacterMetrics((metricsById) => {
+      if (Object.keys(metricsById).length === 0) return;
+      setCharacters((prev) => {
+        if (prev.length === 0) return prev;
+        let changed = false;
+        const next = prev.map((char) => {
+          const m = metricsById[char.id];
+          if (!m) return char;
+          const nextPlay = Math.max(char.playCount || 0, m.playCount || 0);
+          const nextView = Math.max(char.viewCount || 0, m.viewCount || 0);
+          if (nextPlay === (char.playCount || 0) && nextView === (char.viewCount || 0)) {
+            return char;
+          }
+          changed = true;
+          return {
+            ...char,
+            playCount: nextPlay,
+            viewCount: nextView,
+          };
+        });
+        if (!changed) return prev;
+        try {
+          localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage limit
+        }
+        return next;
+      });
+      setSelectedCharacter((prev) => {
+        if (!prev) return prev;
+        const m = metricsById[prev.id];
+        if (!m) return prev;
+        const nextPlay = Math.max(prev.playCount || 0, m.playCount || 0);
+        const nextView = Math.max(prev.viewCount || 0, m.viewCount || 0);
+        if (nextPlay === (prev.playCount || 0) && nextView === (prev.viewCount || 0)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          playCount: nextPlay,
+          viewCount: nextView,
+        };
+      });
+    });
+
+    return () => {
+      unsubscribeMetrics();
+    };
+  }, []);
 
   // Authoritative global feedbacks loader from server + Firestore two-way backup
   const loadFeedbacks = async (showLoadingIndicator = false) => {
@@ -1074,26 +1145,62 @@ export default function App() {
     });
   }, [publishedCharacters, searchBatchFilter, searchQuery]);
 
-  // Pick up a takoyaki (increments view count on server & opens detail page)
+  // Pick up a takoyaki (increments view count globally across all devices/IPs & opens detail page)
   const handleSelectCharacter = async (char: TakoyakiCharacter) => {
-    setSelectedCharacter(char);
+    const optimisticViewCount = (char.viewCount || 0) + 1;
+    setSelectedCharacter({ ...char, viewCount: optimisticViewCount });
+    setCharacters((prev) => {
+      const next = prev.map((item) =>
+        item.id === char.id
+          ? { ...item, viewCount: Math.max((item.viewCount || 0) + 1, optimisticViewCount) }
+          : item
+      );
+      try {
+        localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
+    // Global cross-device/cross-IP view increment in Firestore (works on GitHub Pages too)
+    void incrementCharacterMetric(char.id, 'view');
+
     try {
       const res = await fetch(`/api/characters/${char.id}/metrics`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'view' }),
       });
-      if (res.ok) {
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
         const data = await res.json();
         if (data.character) {
           setCharacters((prev) =>
-            prev.map((item) => (item.id === char.id ? data.character : item))
+            prev.map((item) =>
+              item.id === char.id
+                ? {
+                    ...data.character,
+                    playCount: Math.max(item.playCount || 0, data.character.playCount || 0),
+                    viewCount: Math.max(item.viewCount || 0, data.character.viewCount || 0),
+                    favoriteCount: Math.max(item.favoriteCount || 0, data.character.favoriteCount || 0),
+                  }
+                : item
+            )
           );
-          setSelectedCharacter(data.character);
+          setSelectedCharacter((prev) =>
+            prev && prev.id === char.id
+              ? {
+                  ...data.character,
+                  playCount: Math.max(prev.playCount || 0, data.character.playCount || 0),
+                  viewCount: Math.max(prev.viewCount || 0, data.character.viewCount || 0),
+                  favoriteCount: Math.max(prev.favoriteCount || 0, data.character.favoriteCount || 0),
+                }
+              : prev
+          );
         }
       }
     } catch {
-      // Non-blocking metric update
+      // Non-blocking on static hosting (GitHub Pages uses Firestore directly)
     }
   };
 
@@ -1217,7 +1324,9 @@ export default function App() {
     }
   };
 
-  // Best Seller Ranking: Track valid clicks by real authenticated accounts
+  const lastPlayClickRef = React.useRef<Record<string, number>>({});
+
+  // Best Seller Ranking: Track clicks globally across all devices, IPs, and visitors (signed-in & guests)
   const handlePlayCharacter = async (char: TakoyakiCharacter) => {
     if (!char.playUrl) return;
 
@@ -1252,33 +1361,73 @@ export default function App() {
       setUserLoyaltyStats(updatedStats);
     });
 
-    // 3. Only count towards Best Seller ranking if user is logged in with a real Google account (1 account = 1 count)
-    if (!currentUser?.uid) return;
+    // Short cooldown prevents accidental double-fire on the exact same click
+    const nowMs = Date.now();
+    if (nowMs - (lastPlayClickRef.current[char.id] || 0) < 800) return;
+    lastPlayClickRef.current[char.id] = nowMs;
 
-    incrementCharacterMetric(char.id, 'play');
+    // 3. Optimistic local UI update so clickers immediately see the increment (even on GitHub Pages)
+    setCharacters((prev) => {
+      const next = prev.map((item) =>
+        item.id === char.id
+          ? { ...item, playCount: (item.playCount || 0) + 1 }
+          : item
+      );
+      try {
+        localStorage.setItem(CHARACTERS_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+    setSelectedCharacter((prev) =>
+      prev && prev.id === char.id
+        ? { ...prev, playCount: (prev.playCount || 0) + 1 }
+        : prev
+    );
 
+    // 4. Global cross-device/cross-IP atomic increment in Firestore (syncs live via characterMetrics)
+    void incrementCharacterMetric(char.id, 'play');
+
+    // 5. Mirror to Express backend when running on the Node server (non-blocking on GitHub Pages)
     try {
       const res = await fetch(`/api/characters/${char.id}/metrics`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'play',
-          userId: currentUser.uid,
+          userId: currentUser?.uid || '',
         }),
       });
-      if (res.ok) {
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
         const data = await res.json();
         if (data.character) {
           setCharacters((prev) =>
-            prev.map((item) => (item.id === char.id ? data.character : item))
+            prev.map((item) =>
+              item.id === char.id
+                ? {
+                    ...data.character,
+                    playCount: Math.max(item.playCount || 0, data.character.playCount || 0),
+                    viewCount: Math.max(item.viewCount || 0, data.character.viewCount || 0),
+                    favoriteCount: Math.max(item.favoriteCount || 0, data.character.favoriteCount || 0),
+                  }
+                : item
+            )
           );
-          if (selectedCharacter?.id === char.id) {
-            setSelectedCharacter(data.character);
-          }
+          setSelectedCharacter((prev) =>
+            prev && prev.id === char.id
+              ? {
+                  ...data.character,
+                  playCount: Math.max(prev.playCount || 0, data.character.playCount || 0),
+                  viewCount: Math.max(prev.viewCount || 0, data.character.viewCount || 0),
+                  favoriteCount: Math.max(prev.favoriteCount || 0, data.character.favoriteCount || 0),
+                }
+              : prev
+          );
         }
       }
-    } catch (err) {
-      console.error('Failed to sync play metric:', err);
+    } catch {
+      // Non-blocking on static hosting (GitHub Pages uses Firestore directly)
     }
   };
 

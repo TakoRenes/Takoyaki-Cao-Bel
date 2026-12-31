@@ -909,14 +909,12 @@ async function startServer() {
     const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
 
     if (action === 'play') {
+      character.playCount = (character.playCount || 0) + 1;
       if (cleanUserId) {
         const playList = Array.isArray(db.userPlays[cleanUserId]) ? db.userPlays[cleanUserId] : [];
         if (!playList.includes(id)) {
           db.userPlays[cleanUserId] = [...playList, id];
-          character.playCount = (character.playCount || 0) + 1;
         }
-      } else {
-        character.playCount = (character.playCount || 0) + 1;
       }
     } else if (action === 'view') {
       character.viewCount = (character.viewCount || 0) + 1;
